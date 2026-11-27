@@ -26,3 +26,16 @@ Use the `pylinac-apps` environment so pylinac itself is already installed. Copy 
 A 3D series selects CatPhan when CatPhan is the only 3D phantom. A 2D series selects QCkV, QC3, FC2MV, Leeds TOR, or Las Vegas when the series description contains that name. Otherwise choose the phantom on the case tab before Run Analysis.
 
 Phantom modules and `config.{site}.{device}.{phantom}.json` files are in this project.
+
+## CI / CD
+
+GitHub Actions runs tests on Linux, Windows, and macOS for every push and pull request (`.github/workflows/ci.yml`).
+
+Pushing a version tag builds desktop apps and a Python package, then attaches them to a GitHub Release (`.github/workflows/release.yml`). The tag must match `vMAJOR.MINOR.PATCH`. Each release includes:
+
+- `PylinacImageQA-<version>-windows-x64.exe`
+- `PylinacImageQA-<version>-linux-x64`
+- `PylinacImageQA-<version>-macos-arm64`
+- `pylinac_imageqa-<version>-py3-none-any.whl` and the source tarball
+
+Actions → Release → Run workflow builds the same artifacts without creating a GitHub Release. `v0.1.1` was pushed before this workflow existed, so the next tag is what publishes the binaries.

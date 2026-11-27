@@ -14,6 +14,17 @@ ENV_USERS = "PYLINAC_IMAGEQA_USERS_DIR"
 
 
 def users_dir() -> Path:
+    """Where per-user profiles are stored.
+
+    UsersFolder in settings.json is the shared location. When it is blank, the
+    process environment can point at a folder, and otherwise profiles stay in
+    the project ``_users`` folder.
+    """
+    from .settings import load_settings
+
+    folder = str(load_settings().get("UsersFolder") or "").strip()
+    if folder:
+        return Path(folder)
     override = str(os.environ.get(ENV_USERS) or "").strip()
     if override:
         return Path(override)
@@ -52,6 +63,48 @@ def normalize_my_machines(value) -> list[str]:
 
 def current_user_id() -> str:
     return getpass.getuser().strip() or "user"
+
+
+def os_user_email() -> str:
+    """Email carried by the Windows sign-in, when the account principal name is an address."""
+    upn = _windows_user_principal_name()
+    return upn if looks_like_email(upn) else ""
+
+
+def suggested_email(saved: str, os_email: str = "") -> str:
+    """Keep an address the user already entered. Otherwise use the OS user email."""
+    text = str(saved or "").strip()
+    if text:
+        return text
+    candidate = str(os_email or "").strip()
+    return candidate if looks_like_email(candidate) else ""
+
+
+def _windows_user_principal_name() -> str:
+    if os.name != "nt":
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except Exception:
+        return ""
+    try:
+        get_user_name_ex = ctypes.windll.secur32.GetUserNameExW
+    except Exception:
+        return ""
+    name_user_principal = 8
+    size = wintypes.ULONG(256)
+    buffer = ctypes.create_unicode_buffer(256)
+    if get_user_name_ex(name_user_principal, buffer, ctypes.byref(size)):
+        return buffer.value.strip()
+    needed = int(size.value or 0) + 2
+    if needed < 2 or needed > 4096:
+        return ""
+    buffer = ctypes.create_unicode_buffer(needed)
+    size = wintypes.ULONG(needed)
+    if get_user_name_ex(name_user_principal, buffer, ctypes.byref(size)):
+        return buffer.value.strip()
+    return ""
 
 
 def profile_path(user_id: str, root: Path | None = None) -> Path:
@@ -123,6 +176,15 @@ def _machine_tokens(machine: dict) -> set[str]:
 def profile_has_machine(profile: dict, machine: dict) -> bool:
     mine = {item.casefold() for item in normalize_my_machines(profile.get("my_machines"))}
     return bool(mine & _machine_tokens(machine))
+
+
+def machines_for_profile(settings: dict, profile: dict) -> list[dict]:
+    """Machines from settings that this user listed under My Machines."""
+    chosen: list[dict] = []
+    for machine in settings.get("Machines") or []:
+        if isinstance(machine, dict) and profile_has_machine(profile, machine):
+            chosen.append(machine)
+    return chosen
 
 
 def machine_for_case(settings: dict, device: str) -> dict | None:

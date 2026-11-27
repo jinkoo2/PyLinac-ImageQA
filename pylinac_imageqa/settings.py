@@ -185,6 +185,7 @@ def normalize(data: dict | None) -> dict:
     raw["Institution"] = str(raw.get("Institution") or "").strip()
     raw["OutputFolder"] = str(raw.get("OutputFolder") or "").strip()
     raw["ConfigFolder"] = str(raw.get("ConfigFolder") or "").strip()
+    raw["UsersFolder"] = str(raw.get("UsersFolder") or "").strip()
     raw["DocuFormsUrl"] = str(raw.get("DocuFormsUrl") or DEFAULT_DOCUFORMS_URL).strip()
     raw["ImageLabeler3D"] = str(raw.get("ImageLabeler3D") or DEFAULT_IMAGE_LABELER_3D).strip()
     raw["ImageLabeler2D"] = str(raw.get("ImageLabeler2D") or DEFAULT_IMAGE_LABELER_2D).strip()
@@ -215,6 +216,7 @@ def save_settings(data: dict, path: Path | None = None) -> None:
     existing["Institution"] = cleaned["Institution"]
     existing["OutputFolder"] = cleaned["OutputFolder"]
     existing["ConfigFolder"] = cleaned["ConfigFolder"]
+    existing["UsersFolder"] = cleaned["UsersFolder"]
     if "DocuFormsUrl" in (data or {}):
         existing["DocuFormsUrl"] = cleaned["DocuFormsUrl"]
     elif not str(existing.get("DocuFormsUrl") or "").strip():

@@ -2,6 +2,7 @@
   "Institution": "Stony Brook University Hospital",
   "OutputFolder": "W:/RadOnc/Planning/Physics QA/ImageQA",
   "ConfigFolder": "",
+  "UsersFolder": "",
   "DocuFormsUrl": "https://roweb3.uhmc.sbuh.stonybrook.edu:9001",
   "ImageLabeler3D": "D:\\MachineQA\\tools\\ImageLabeler3D-windows-x64\\ImageLabeler3D.exe",
   "ImageLabeler2D": "D:\\MachineQA\\tools\\ImageLabeler2D-windows-x64\\ImageLabeler2D.exe",

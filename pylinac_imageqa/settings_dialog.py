@@ -312,6 +312,11 @@ class SettingsDialog(QDialog):
         config_browse = QPushButton("Browse…")
         config_browse.clicked.connect(self._browse_config_folder)
         set_button_icon(config_browse, "folder")
+        self.users_folder = QLineEdit(str(settings.get("UsersFolder") or ""))
+        self.users_folder.setPlaceholderText("Project _users folder")
+        users_browse = QPushButton("Browse…")
+        users_browse.clicked.connect(self._browse_users_folder)
+        set_button_icon(users_browse, "folder")
 
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(
@@ -355,9 +360,13 @@ class SettingsDialog(QDialog):
         config_row = QHBoxLayout()
         config_row.addWidget(self.config_folder, 1)
         config_row.addWidget(config_browse)
+        users_row = QHBoxLayout()
+        users_row.addWidget(self.users_folder, 1)
+        users_row.addWidget(users_browse)
         form.addRow("Institution", self.institution)
         form.addRow("Output folder", output_row)
         form.addRow("Config folder", config_row)
+        form.addRow("Users folder", users_row)
 
         row_buttons = QHBoxLayout()
         row_buttons.addWidget(add_row)
@@ -372,7 +381,9 @@ class SettingsDialog(QDialog):
             "starts for that machine. The folder pattern matches the direct child "
             "folders to parse, such as yy-MM-dd_hh-mm-ss. Config folder is where "
             "config.{site}.{device}.{phantom}.json files are read. Leave it blank "
-            "to use the configs shipped with the app. Watch turns on automatic "
+            "to use the configs shipped with the app. Users folder is where each "
+            "person's email and My Machines are stored. Leave it blank to use the "
+            "project _users folder. Watch turns on automatic "
             "processing for that machine when the app is started with --mode service."
         )
         hint.setWordWrap(True)
@@ -436,6 +447,11 @@ class SettingsDialog(QDialog):
         folder = QFileDialog.getExistingDirectory(self, "Config folder", self.config_folder.text())
         if folder:
             self.config_folder.setText(folder)
+
+    def _browse_users_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "Users folder", self.users_folder.text())
+        if folder:
+            self.users_folder.setText(folder)
 
     def _browse_import_folder(self):
         row = self.table.currentRow()
@@ -820,6 +836,7 @@ class SettingsDialog(QDialog):
             "Institution": self.institution.text().strip(),
             "OutputFolder": self.output.text().strip(),
             "ConfigFolder": self.config_folder.text().strip(),
+            "UsersFolder": self.users_folder.text().strip(),
             "Machines": machines,
             "Phantoms": phantoms,
             "Email": {

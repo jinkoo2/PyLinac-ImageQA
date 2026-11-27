@@ -29,6 +29,22 @@ def test_config_folder_is_kept():
     assert data["ConfigFolder"] == r"W:\RadOnc\Planning\Physics QA\ImageQA\configs"
 
 
+def test_users_folder_is_kept():
+    data = normalize({"UsersFolder": r"W:\RadOnc\Planning\Physics QA\ImageQA\users"})
+    assert data["UsersFolder"] == r"W:\RadOnc\Planning\Physics QA\ImageQA\users"
+
+
+def test_users_folder_selects_where_profiles_are_stored(tmp_path, monkeypatch):
+    people = tmp_path / "people"
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"UsersFolder": str(people)}), encoding="utf-8")
+    monkeypatch.setenv("PYLINAC_IMAGEQA_SETTINGS", str(settings))
+    monkeypatch.delenv("PYLINAC_IMAGEQA_USERS_DIR", raising=False)
+    from pylinac_imageqa.users import users_dir
+
+    assert users_dir() == people
+
+
 def test_config_folder_selects_the_config_file(tmp_path, monkeypatch):
     central = tmp_path / "central"
     central.mkdir()

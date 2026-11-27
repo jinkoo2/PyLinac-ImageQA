@@ -17,7 +17,14 @@ from PyQt5.QtWidgets import (
 )
 
 from .settings import load_settings
-from .users import current_user_profile, looks_like_email, normalize_my_machines, save_user_profile
+from .users import (
+    current_user_profile,
+    looks_like_email,
+    normalize_my_machines,
+    os_user_email,
+    save_user_profile,
+    suggested_email,
+)
 
 
 class UserSettingsDialog(QDialog):
@@ -39,7 +46,7 @@ class UserSettingsDialog(QDialog):
         self.user_id = QLabel(str(profile.get("id") or ""))
         self.user_id.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.display_name = QLineEdit(str(profile.get("display_name") or ""))
-        self.email = QLineEdit(str(profile.get("email") or ""))
+        self.email = QLineEdit(suggested_email(profile.get("email"), os_user_email()))
         self.email.setPlaceholderText("you@hospital.edu")
 
         self.machines = QListWidget()

@@ -91,7 +91,7 @@ class MainWindow(QMainWindow):
         self._import_dialog: ImportDialog | None = None
 
         self.hint = QLabel(
-            "Choose a site and device, then Import Dicom Images. Parse reads case folders named "
+            "Choose one of your machines, then Import Dicom Images. Parse reads case folders named "
             "yy-MM-dd_hh-mm-ss in that device's import folder. "
             "Machine, site, performed by, and date come from that DICOM header. "
             "Import copies the image into the output folder. "
@@ -230,21 +230,16 @@ class MainWindow(QMainWindow):
             "QWidget { background: #f3f4f6; }"
             "QToolButton { padding: 4px 8px; }"
         )
-        self.site_combo = QComboBox()
-        self.device_combo = QComboBox()
-        self.site_combo.setMinimumWidth(90)
-        self.device_combo.setMinimumWidth(140)
-        self.site_combo.currentIndexChanged.connect(self._on_site_changed)
-        self.device_combo.currentIndexChanged.connect(self._save_machine_selection)
-        self._fill_machine_selectors()
+        self.machine_combo = QComboBox()
+        self.machine_combo.setMinimumWidth(180)
+        self.machine_combo.currentIndexChanged.connect(self._save_machine_selection)
+        self._fill_my_machines()
 
         layout = QHBoxLayout(panel)
         layout.setContentsMargins(8, 4, 8, 4)
         layout.setSpacing(8)
-        layout.addWidget(QLabel("Site"))
-        layout.addWidget(self.site_combo)
-        layout.addWidget(QLabel("Device"))
-        layout.addWidget(self.device_combo)
+        layout.addWidget(QLabel("My Machines"))
+        layout.addWidget(self.machine_combo)
         layout.addWidget(self._tool_button(self.import_act))
         layout.addWidget(self._tool_button(self.open_act))
         layout.addStretch(1)
@@ -253,57 +248,51 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._tool_button(help_act))
         return panel
 
-    def _fill_machine_selectors(self) -> None:
-        machines = list(self.settings.get("Machines") or [])
-        sites: list[str] = []
-        for machine in machines:
-            site = str(machine.get("site") or "")
-            if site and site not in sites:
-                sites.append(site)
-        saved_site = str(self.qs.value("selected_site", "") or "")
-        self.site_combo.blockSignals(True)
-        self.device_combo.blockSignals(True)
-        self.site_combo.clear()
-        for site in sites:
-            self.site_combo.addItem(site, site)
-        site_index = self.site_combo.findData(saved_site)
-        self.site_combo.setCurrentIndex(site_index if site_index >= 0 else 0)
-        self._fill_devices()
-        self.device_combo.blockSignals(False)
-        self.site_combo.blockSignals(False)
+    def _fill_my_machines(self) -> None:
+        from .users import current_user_profile, machines_for_profile
 
-    def _fill_devices(self) -> None:
-        site = str(self.site_combo.currentData() or "")
         preferred = str(self.qs.value("selected_device", "") or "")
-        self.device_combo.clear()
-        for machine in self.settings.get("Machines") or []:
-            if str(machine.get("site") or "") != site:
-                continue
-            self.device_combo.addItem(
-                str(machine.get("name") or machine.get("id")),
-                str(machine.get("id") or ""),
-            )
-        index = self.device_combo.findData(preferred)
-        self.device_combo.setCurrentIndex(index if index >= 0 else 0)
-
-    def _on_site_changed(self) -> None:
-        self.device_combo.blockSignals(True)
-        self._fill_devices()
-        self.device_combo.blockSignals(False)
-        self._save_machine_selection()
+        self._my_machine_rows = machines_for_profile(self.settings, current_user_profile())
+        self.machine_combo.blockSignals(True)
+        self.machine_combo.clear()
+        for machine in self._my_machine_rows:
+            machine_id = str(machine.get("id") or "")
+            name = str(machine.get("name") or machine_id)
+            site = str(machine.get("site") or "")
+            label = f"{name} ({site})" if site else name
+            self.machine_combo.addItem(label, machine_id)
+        index = self.machine_combo.findData(preferred)
+        self.machine_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.machine_combo.blockSignals(False)
+        self.machine_combo.setEnabled(bool(self._my_machine_rows))
 
     def _save_machine_selection(self) -> None:
-        self.qs.setValue("selected_site", str(self.site_combo.currentData() or ""))
-        self.qs.setValue("selected_device", str(self.device_combo.currentData() or ""))
+        self.qs.setValue("selected_device", str(self.machine_combo.currentData() or ""))
         self.qs.sync()
         self._apply_import_folder()
 
     def _selected_machine(self) -> dict | None:
-        device_id = str(self.device_combo.currentData() or "")
-        for machine in self.settings.get("Machines") or []:
+        device_id = str(self.machine_combo.currentData() or "")
+        for machine in getattr(self, "_my_machine_rows", []):
             if str(machine.get("id") or "").lower() == device_id.lower():
                 return machine
         return None
+
+    def _notify_choose_machines(self) -> None:
+        QMessageBox.information(
+            self,
+            APP_TITLE,
+            "Select the machines you use under User Settings.",
+        )
+        self.open_user_settings()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if getattr(self, "_my_machines_notice_shown", False):
+            return
+        self._my_machines_notice_shown = True
+        if not getattr(self, "_my_machine_rows", []):
+            self._notify_choose_machines()
 
     def _apply_import_folder(self) -> None:
         dialog = self._import_dialog
@@ -319,7 +308,7 @@ class MainWindow(QMainWindow):
     def import_case(self):
         machine = self._selected_machine()
         if machine is None:
-            QMessageBox.warning(self, APP_TITLE, "Choose a site and a device.")
+            self._notify_choose_machines()
             return
         folder = str(machine.get("import_base_folder") or "")
         regex = str(machine.get("import_folder_regex") or "")
@@ -380,7 +369,7 @@ class MainWindow(QMainWindow):
             return
         machine = self._selected_machine()
         if machine is None:
-            QMessageBox.warning(self, APP_TITLE, "Choose a site and a device.")
+            self._notify_choose_machines()
             return
         folder = output_dir(self.settings)
         if not str(folder):
@@ -474,13 +463,15 @@ class MainWindow(QMainWindow):
         self.settings = load_settings()
         if self._import_dialog is not None:
             self._import_dialog._settings = self.settings
-        self._fill_machine_selectors()
+        self._fill_my_machines()
         self._apply_import_folder()
         self._refresh_heading()
         self.statusBar().showMessage("Settings saved")
 
     def open_user_settings(self):
         UserSettingsDialog(self.settings, self).exec_()
+        self._fill_my_machines()
+        self._apply_import_folder()
 
     def _current_page(self) -> CasePage | None:
         page = self.tabs.currentWidget()
@@ -677,7 +668,7 @@ class MainWindow(QMainWindow):
             self,
             APP_TITLE,
             "Import Dicom Images\n"
-            "1. Choose the site and device. Import Dicom Images opens that device's folder. "
+            "1. Choose one of your machines. Import Dicom Images opens that machine's folder. "
             "Parse reads only the direct case folders named yy-MM-dd_hh-mm-ss.\n"
             "2. Select one or more 2D or 3D images from the list.\n"
             "3. Machine is taken from StationName or DeviceSerialNumber. "

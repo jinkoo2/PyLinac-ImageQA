@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 
 
@@ -54,7 +55,16 @@ def prepare_argv(argv: list[str] | None = None) -> list[str]:
     return out
 
 
+def _ensure_stdio() -> None:
+    """A windowed binary has no console, so stdout and stderr start as None."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8", errors="replace")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_stdio()
     parser = argparse.ArgumentParser(
         prog="pylinac-imageqa",
         epilog=(
