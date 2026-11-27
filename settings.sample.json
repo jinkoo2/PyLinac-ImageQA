@@ -1,0 +1,73 @@
+{
+  "Institution": "Stony Brook University Hospital",
+  "OutputFolder": "W:/RadOnc/Planning/Physics QA/ImageQA",
+  "ConfigFolder": "",
+  "DocuFormsUrl": "https://roweb3.uhmc.sbuh.stonybrook.edu:9001",
+  "ImageLabeler3D": "D:\\MachineQA\\tools\\ImageLabeler3D-windows-x64\\ImageLabeler3D.exe",
+  "ImageLabeler2D": "D:\\MachineQA\\tools\\ImageLabeler2D-windows-x64\\ImageLabeler2D.exe",
+  "Machines": [
+    {
+      "id": "Truebeam",
+      "name": "TrueBeam",
+      "site": "SBUH",
+      "serial": "H192878",
+      "station_names": ["TrueBeam", "Truebeam"],
+      "import_base_folder": "\\\\varianfs\\VA_TRANSFER\\QA\\TB_Monthly",
+      "import_folder_regex": "^\\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])-[0-5]\\d-[0-5]\\d$",
+      "watch": false,
+      "auto_process": []
+    },
+    {
+      "id": "SIL",
+      "name": "SIL",
+      "site": "SBUH",
+      "serial": "222",
+      "station_names": ["SIL", "21IX"],
+      "import_base_folder": "\\\\varianfs\\VA_TRANSFER\\QA\\TB_Monthly",
+      "import_folder_regex": "^\\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])-[0-5]\\d-[0-5]\\d$",
+      "watch": false,
+      "auto_process": []
+    },
+    {
+      "id": "Edge",
+      "name": "Edge",
+      "site": "SBUH",
+      "serial": "H192609",
+      "station_names": ["Edge"],
+      "import_base_folder": "\\\\varianfs\\VA_TRANSFER\\QA\\Edge Monthly",
+      "import_folder_regex": "^\\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])-[0-5]\\d-[0-5]\\d$",
+      "watch": false,
+      "auto_process": []
+    },
+    {
+      "id": "TruebeamSH",
+      "name": "TrueBeamSH",
+      "site": "PFCC",
+      "serial": "H193707",
+      "station_names": ["TrueBeamSH", "TruebeamSH"],
+      "import_base_folder": "\\\\varianfs\\VA_TRANSFER\\QA\\TBSH_QA",
+      "import_folder_regex": "^\\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])-[0-5]\\d-[0-5]\\d$",
+      "watch": false,
+      "auto_process": []
+    }
+  ],
+  "Phantoms": [
+    {"id": "CatPhan", "name": "CatPhan", "dim": 3},
+    {"id": "QCkV", "name": "Standard Imaging QC-kV", "dim": 2},
+    {"id": "QC3", "name": "Standard Imaging QC-3 (MV)", "dim": 2},
+    {"id": "FC2MV", "name": "Standard Imaging FC-2 (MV)", "dim": 2},
+    {"id": "LeedsTOR", "name": "Leeds TOR (kV)", "dim": 2},
+    {"id": "LasVegas", "name": "Las Vegas (MV)", "dim": 2},
+    {"id": "JawCalBB", "name": "Jaw Calibration with BB", "dim": 2}
+  ],
+  "Email": {
+    "from_user": "radonc.physics",
+    "domain": "stonybrookmedicine.edu",
+    "host": "uhmc-imail.uhmc.sunysb.edu",
+    "port": 25,
+    "enable_ssl": false
+  },
+  "Watcher": {
+    "poll_sec": 15
+  }
+}

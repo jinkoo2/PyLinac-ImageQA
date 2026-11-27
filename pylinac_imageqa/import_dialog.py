@@ -1,0 +1,642 @@
+"""Pick a 2D or 3D series from a parsed folder."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PyQt5.QtCore import Qt, QThread, pyqtSignal
+from PyQt5.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QProgressBar,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
+
+from .dicom_dump import first_dicom_file
+from .icons import app_icon, set_button_icon
+from .dicom_scan import parse_named_child_folders
+from .dicom_tags import show_dicom_tags
+from .folders import delete_folders, find_empty_folders
+from .match import MatchError, resolve_case
+from .parse_cache import parse_cache_file
+from .phantom_memory import (
+    PhantomMemory,
+    acquisition_signature,
+    read_selection_file,
+    remember_in_file,
+    selection_file,
+)
+from .settings import output_dir, project_root
+
+_PHANTOM_COLUMN = 13
+
+
+class ScanWorker(QThread):
+    finished_ok = pyqtSignal(object)
+    folder_done = pyqtSignal(object)
+    failed = pyqtSignal(str)
+    progress = pyqtSignal(int)
+
+    def __init__(self, folder: str, folder_regex: str, cache_path: str = "", parent=None):
+        super().__init__(parent)
+        self.folder = folder
+        self.folder_regex = folder_regex
+        self.cache_path = cache_path
+
+    def run(self):
+        try:
+            stats: dict = {}
+
+            def publish(batch: list[dict]) -> None:
+                for row in batch:
+                    row["source_folder"] = self.folder
+                self.folder_done.emit(batch)
+
+            rows = parse_named_child_folders(
+                self.folder,
+                self.folder_regex,
+                progress=self.progress.emit,
+                cache_path=self.cache_path or None,
+                stats=stats,
+                on_folder=publish,
+            )
+            for row in rows:
+                row["source_folder"] = self.folder
+            self.finished_ok.emit(
+                {"series": rows, "reused": stats.get("reused", 0), "read": stats.get("read", 0)}
+            )
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class EmptyFolderWorker(QThread):
+    finished_ok = pyqtSignal(object, object)
+    failed = pyqtSignal(str)
+    progress = pyqtSignal(int)
+
+    def __init__(self, folder: str, parent=None):
+        super().__init__(parent)
+        self.folder = folder
+
+    def run(self):
+        try:
+            found, errors = find_empty_folders(self.folder, progress=self.progress.emit)
+            self.finished_ok.emit(found, errors)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class EmptyFoldersDialog(QDialog):
+    def __init__(self, folders: list[str], errors: list[str], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Remove Empty Folders")
+        self.setWindowIcon(app_icon())
+        self.resize(760, 480)
+        count = len(folders)
+        if count:
+            text = f"{count} empty folder(s). Remove deletes these folders."
+        else:
+            text = "No empty folders were found."
+        if errors:
+            text += "\n" + errors[0]
+        summary = QLabel(text)
+        summary.setWordWrap(True)
+        self.folder_list = QListWidget()
+        self.folder_list.setAlternatingRowColors(True)
+        self.folder_list.addItems(sorted(folders, key=str.lower))
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        self.remove_button = buttons.addButton("Remove", QDialogButtonBox.AcceptRole)
+        self.remove_button.setEnabled(count > 0)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(summary)
+        layout.addWidget(self.folder_list, 1)
+        layout.addWidget(buttons)
+
+
+class ImportDialog(QDialog):
+    import_requested = pyqtSignal()
+    dismissed = pyqtSignal()
+    def __init__(
+        self,
+        settings: dict,
+        folder: str = "",
+        folder_regex: str = "",
+        machine_id: str = "",
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle("Import Dicom Images")
+        self.setWindowIcon(app_icon())
+        self.setWindowFlags(
+            Qt.Window
+            | Qt.WindowSystemMenuHint
+            | Qt.WindowMinimizeButtonHint
+            | Qt.WindowMaximizeButtonHint
+            | Qt.WindowCloseButtonHint
+        )
+        self.resize(1180, 560)
+        self._series: list[dict] = []
+        self._settings = settings
+        self._memory = self._load_memory()
+        self._filling_phantoms = False
+        self._wait_cursor = False
+        self._scan_gen = 0
+        self._busy = False
+        self._worker: QThread | None = None
+        self.selected: dict | None = None
+        self.selected_rows: list[dict] = []
+        self._folder_regex = folder_regex
+        self._machine_id = str(machine_id or "")
+        self._allow_close = False
+
+        self.folder_edit = QLineEdit(folder)
+        self.browse_button = QPushButton("Browse…")
+        self.remove_empty_button = QPushButton("Remove Empty Folders")
+        self.parse_button = QPushButton("Parse")
+        self.browse_button.clicked.connect(self._browse_folder)
+        self.remove_empty_button.clicked.connect(self._remove_empty_folders)
+        self.parse_button.clicked.connect(self._parse)
+        set_button_icon(self.browse_button, "folder")
+        set_button_icon(self.remove_empty_button, "empty")
+        set_button_icon(self.parse_button, "parse")
+        folder_row = QHBoxLayout()
+        folder_row.addWidget(QLabel("Import folder"))
+        folder_row.addWidget(self.folder_edit, 1)
+        folder_row.addWidget(self.browse_button)
+        folder_row.addWidget(self.remove_empty_button)
+        folder_row.addWidget(self.parse_button)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.hide()
+        self.tags_button = QPushButton("Dicom Tags")
+        self.tags_button.setEnabled(False)
+        self.tags_button.clicked.connect(self._show_dicom_tags)
+        set_button_icon(self.tags_button, "tags")
+        tags_row = QHBoxLayout()
+        tags_row.addWidget(self.tags_button)
+        tags_row.addStretch(1)
+
+        self.table = QTableWidget(0, 14)
+        self.table.setHorizontalHeaderLabels(
+            [
+                "Kind",
+                "Patient",
+                "Modality",
+                "Date",
+                "Time",
+                "Description",
+                "Plan file",
+                "Plan name",
+                "Beam name",
+                "Beam number",
+                "Acquired by",
+                "Station",
+                "Files",
+                "Phantom",
+            ]
+        )
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setSelectionMode(QTableWidget.ExtendedSelection)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.itemSelectionChanged.connect(self._on_selection)
+        self.table.itemDoubleClicked.connect(self._accept_row)
+
+        self.summary = QLabel(
+            "Parse reads case folders named yy-MM-dd_hh-mm-ss directly inside this folder. "
+            "Ctrl+click or Shift+click selects several images."
+        )
+        self.summary.setWordWrap(True)
+        self.summary.setStyleSheet("color: #334155;")
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self._accept_row)
+        buttons.rejected.connect(self._dismiss)
+        self.ok_button = buttons.button(QDialogButtonBox.Ok)
+        self.ok_button.setText("Import")
+        self.ok_button.setEnabled(False)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(folder_row)
+        layout.addWidget(self.progress)
+        layout.addLayout(tags_row)
+        layout.addWidget(self.table, 1)
+        layout.addWidget(self.summary)
+        layout.addWidget(buttons)
+
+    def folder_path(self) -> str:
+        return self.folder_edit.text().strip()
+
+    def set_import_source(self, folder: str, folder_regex: str, machine_id: str = "") -> None:
+        folder = str(folder or "").strip()
+        regex = str(folder_regex or "")
+        self._machine_id = str(machine_id or "")
+        if folder == self.folder_path() and regex == self._folder_regex:
+            return
+        self._scan_gen += 1
+        self._release_worker()
+        if self._busy:
+            self._set_busy(False)
+        self._folder_regex = regex
+        self.folder_edit.setText(folder)
+        self._fill_table([])
+        self.summary.setText("")
+
+    def closeEvent(self, event) -> None:
+        if self._allow_close:
+            super().closeEvent(event)
+            return
+        event.ignore()
+        self._dismiss()
+
+    def _dismiss(self) -> None:
+        self.dismissed.emit()
+        self.hide()
+
+    def show_window(self) -> None:
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def done(self, result: int) -> None:
+        self._scan_gen += 1
+        self._set_busy(False)
+        self._release_worker()
+        super().done(result)
+
+    def _set_busy(self, busy: bool, wait: bool = True) -> None:
+        if busy == self._busy:
+            return
+        self._busy = busy
+        self.folder_edit.setEnabled(not busy)
+        self.browse_button.setEnabled(not busy)
+        self.remove_empty_button.setEnabled(not busy)
+        self.parse_button.setEnabled(not busy)
+        self.tags_button.setEnabled(not busy and bool(self._selected_indexes()))
+        if busy:
+            self.ok_button.setEnabled(False)
+            if wait:
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                self._wait_cursor = True
+            self.progress.show()
+            return
+        if self._wait_cursor:
+            QApplication.restoreOverrideCursor()
+            self._wait_cursor = False
+        self.progress.hide()
+        rows = self._selected_indexes()
+        ready, _problems = self._resolved(rows) if rows else ([], [])
+        self.ok_button.setEnabled(bool(ready))
+
+    def _browse_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Import folder", self.folder_path() or "")
+        if folder:
+            self.folder_edit.setText(folder)
+
+    def _remove_empty_folders(self) -> None:
+        folder = self.folder_path()
+        if not folder:
+            self.summary.setText("Choose an import folder.")
+            return
+        if not Path(folder).is_dir():
+            self.summary.setText("Import folder was not found.")
+            return
+        self._scan_gen += 1
+        generation = self._scan_gen
+        self._release_worker()
+        self._set_busy(True)
+        self.summary.setText("Looking for empty folders…")
+        worker = EmptyFolderWorker(folder)
+        worker.progress.connect(lambda count, gen=generation: self._on_empty_progress(count, gen))
+        worker.finished_ok.connect(
+            lambda found, errors, gen=generation: self._on_empty_ok(found, errors, gen)
+        )
+        worker.failed.connect(lambda message, gen=generation: self._on_scan_fail(message, gen))
+        self._worker = worker
+        worker.start()
+
+    def _show_dicom_tags(self) -> None:
+        rows = self._selected_indexes()
+        if not rows:
+            self.summary.setText("Select an image to view its DICOM tags.")
+            return
+        series = self._series[rows[0]]
+        files = [str(path) for path in (series.get("files") or [])]
+        path = first_dicom_file(files)
+        if path is None:
+            self.summary.setText("The selected image file was not found.")
+            return
+        note = ""
+        if int(series.get("dim") or 2) == 3 and len(files) > 1:
+            note = f"First image of {len(files)}."
+        show_dicom_tags(path, self, note)
+
+    def _parse(self) -> None:
+        folder = self.folder_path()
+        if not folder:
+            self.summary.setText("Choose an import folder.")
+            return
+        if not self._folder_regex:
+            self.summary.setText("This device has no import folder pattern.")
+            return
+        self._scan_gen += 1
+        generation = self._scan_gen
+        self._release_worker()
+        self._set_busy(True, wait=False)
+        self._fill_table([])
+        self.summary.setText("Reading DICOM…")
+        worker = ScanWorker(folder, self._folder_regex, str(self._parse_cache_path()))
+        worker.progress.connect(lambda count, gen=generation: self._on_scan_progress(count, gen))
+        worker.folder_done.connect(lambda batch, gen=generation: self._on_scan_folder(batch, gen))
+        worker.finished_ok.connect(lambda rows, gen=generation: self._on_scan_ok(rows, gen))
+        worker.failed.connect(lambda message, gen=generation: self._on_scan_fail(message, gen))
+        self._worker = worker
+        worker.start()
+
+    def _release_worker(self) -> None:
+        worker = self._worker
+        self._worker = None
+        if worker is None:
+            return
+        try:
+            worker.progress.disconnect()
+            worker.finished_ok.disconnect()
+            worker.failed.disconnect()
+        except TypeError:
+            pass
+        worker.finished.connect(worker.deleteLater)
+
+    def _on_empty_progress(self, count: int, generation: int) -> None:
+        if generation != self._scan_gen:
+            return
+        self.summary.setText(f"Looking for empty folders… {count} folder(s)")
+
+    def _on_empty_ok(self, found, errors, generation: int) -> None:
+        if generation != self._scan_gen:
+            return
+        self._worker = None
+        self._set_busy(False)
+        folders = [str(path) for path in (found or [])]
+        problems = list(errors or [])
+        dialog = EmptyFoldersDialog(folders, problems, self)
+        if dialog.exec_() != EmptyFoldersDialog.Accepted:
+            if folders:
+                self.summary.setText("Removal canceled.")
+            else:
+                text = "No empty folders were found."
+                if problems:
+                    text += " " + problems[0]
+                self.summary.setText(text)
+            return
+        removed, delete_errors = delete_folders(folders)
+        if delete_errors:
+            self.summary.setText(f"Removed {removed} empty folder(s). {delete_errors[0]}")
+            return
+        self.summary.setText(f"Removed {removed} empty folder(s).")
+
+    def _on_scan_progress(self, count: int, generation: int) -> None:
+        if generation != self._scan_gen:
+            return
+        shown = len(self._series)
+        listed = f" {shown} image(s) listed." if shown else ""
+        self.summary.setText(f"Reading DICOM… {count} file(s).{listed}")
+
+    def _on_scan_fail(self, message: str, generation: int) -> None:
+        if generation != self._scan_gen:
+            return
+        self._worker = None
+        self._set_busy(False)
+        self.summary.setText(message)
+
+    def _on_scan_ok(self, rows, generation: int) -> None:
+        if generation != self._scan_gen:
+            return
+        self._worker = None
+        self._set_busy(False)
+        if isinstance(rows, dict):
+            series = list(rows.get("series") or [])
+            reused = int(rows.get("reused") or 0)
+            read = int(rows.get("read") or 0)
+        else:
+            series = rows if isinstance(rows, list) else []
+            reused = 0
+            read = 0
+        if len(self._series) != len(series):
+            self._fill_table(series)
+        if not series:
+            self.summary.setText("No DICOM images were found in that folder.")
+            return
+        note = ""
+        if reused and not read:
+            note = f" All {reused} folder(s) were already parsed."
+        elif reused:
+            note = f" {reused} folder(s) reused, {read} read."
+        self.summary.setText(f"{len(series)} image(s).{note} Ctrl+click or Shift+click selects several.")
+        if series and not self._selected_indexes():
+            self.table.selectRow(0)
+
+    def _fill_table(self, series: list[dict]) -> None:
+        self._memory = self._load_memory()
+        self._series = series
+        self.table.setRowCount(0)
+        self.table.setRowCount(len(series))
+        for row, item in enumerate(series):
+            self._write_row(row, item)
+        self.table.resizeColumnsToContents()
+        self.table.setColumnWidth(_PHANTOM_COLUMN, 180)
+        self.ok_button.setEnabled(False)
+
+    def _write_row(self, row: int, item: dict) -> None:
+        kind = "3D" if int(item.get("dim") or 2) == 3 else "2D"
+        values = [
+            kind,
+            item.get("patient") or "",
+            item.get("modality") or "",
+            item.get("date") or "",
+            item.get("time") or "",
+            item.get("description") or "",
+            item.get("plan_file") or "",
+            item.get("plan_name") or "",
+            item.get("beam_name") or "",
+            item.get("beam_number") or "",
+            item.get("operator") or "",
+            item.get("station") or "",
+            str(len(item.get("files") or [])),
+        ]
+        for column, value in enumerate(values):
+            self.table.setItem(row, column, QTableWidgetItem(str(value)))
+        self._set_phantom_cell(row, item)
+
+    def _append_parsed(self, rows: list[dict]) -> None:
+        if not rows:
+            return
+        start = len(self._series)
+        self._series.extend(rows)
+        self.table.setRowCount(start + len(rows))
+        for offset, item in enumerate(rows):
+            self._write_row(start + offset, item)
+        self.table.resizeColumnsToContents()
+        self.table.setColumnWidth(_PHANTOM_COLUMN, 180)
+        if start == 0:
+            self.table.selectRow(0)
+        else:
+            self._on_selection()
+
+    def _on_scan_folder(self, batch, generation: int) -> None:
+        if generation != self._scan_gen:
+            return
+        rows = list(batch or [])
+        self._append_parsed(rows)
+
+    def _parse_cache_path(self):
+        folder = output_dir(self._settings)
+        base = folder if str(folder) else project_root()
+        return parse_cache_file(base, self._machine_id)
+
+    def _selection_path(self):
+        folder = output_dir(self._settings)
+        if str(folder):
+            return selection_file(folder)
+        return selection_file(project_root())
+
+    def _load_memory(self) -> PhantomMemory:
+        return PhantomMemory(read_selection_file(self._selection_path()))
+
+    def _save_memory(self, series: dict, phantom_id: str) -> str:
+        try:
+            self._memory = remember_in_file(self._selection_path(), series, phantom_id)
+        except OSError as exc:
+            self._memory.remember(series, phantom_id)
+            return f"Could not save the shared phantom choice.\n{self._selection_path()}\n{exc}"
+        return ""
+
+    def _phantom_choices(self, dim: int) -> list[tuple[str, str]]:
+        choices = []
+        for item in self._settings.get("Phantoms") or []:
+            if int(item.get("dim") or 2) != dim:
+                continue
+            phantom_id = str(item.get("id") or "")
+            if phantom_id:
+                choices.append((phantom_id, str(item.get("name") or phantom_id)))
+        return choices
+
+    def _set_phantom_cell(self, row: int, series: dict) -> None:
+        dim = 3 if int(series.get("dim") or 2) == 3 else 2
+        recorded = self._memory.phantom_for(series)
+        valid = {phantom_id for phantom_id, _name in self._phantom_choices(dim)}
+        phantom_id = recorded if recorded in valid else ""
+        series["phantom"] = phantom_id
+        combo = QComboBox()
+        combo.addItem("", "")
+        selected = 0
+        for index, (choice_id, name) in enumerate(self._phantom_choices(dim), start=1):
+            combo.addItem(name, choice_id)
+            if choice_id == phantom_id:
+                selected = index
+        combo.setCurrentIndex(selected)
+        combo.currentIndexChanged.connect(lambda _index, row=row: self._on_phantom_picked(row))
+        self.table.setCellWidget(row, _PHANTOM_COLUMN, combo)
+
+    def _phantom_combo(self, row: int) -> QComboBox | None:
+        widget = self.table.cellWidget(row, _PHANTOM_COLUMN)
+        return widget if isinstance(widget, QComboBox) else None
+
+    def _on_phantom_picked(self, row: int) -> None:
+        if self._filling_phantoms or row < 0 or row >= len(self._series):
+            return
+        combo = self._phantom_combo(row)
+        if combo is None:
+            return
+        phantom_id = str(combo.currentData() or "")
+        series = self._series[row]
+        save_error = self._save_memory(series, phantom_id)
+        signature = acquisition_signature(series)
+        self._filling_phantoms = True
+        try:
+            for other, item in enumerate(self._series):
+                if acquisition_signature(item) != signature:
+                    continue
+                item["phantom"] = phantom_id
+                other_combo = self._phantom_combo(other)
+                if other_combo is None:
+                    continue
+                other_combo.blockSignals(True)
+                other_combo.setCurrentIndex(max(other_combo.findData(phantom_id), 0))
+                other_combo.blockSignals(False)
+        finally:
+            self._filling_phantoms = False
+        self._on_selection()
+        if save_error:
+            self.summary.setText(self.summary.text() + "\n" + save_error)
+
+    def _selected_indexes(self) -> list[int]:
+        return sorted({index.row() for index in self.table.selectionModel().selectedRows()})
+
+    def _resolved(self, rows: list[int]) -> tuple[list[dict], list[str]]:
+        ready: list[dict] = []
+        problems: list[str] = []
+        for row in rows:
+            series = self._series[row]
+            label = series.get("description") or series.get("modality") or f"row {row + 1}"
+            try:
+                resolve_case(series, self._settings)
+            except MatchError as exc:
+                problems.append(f"{label}: {exc}")
+                continue
+            ready.append(series)
+        return ready, problems
+
+    def _on_selection(self):
+        rows = self._selected_indexes()
+        self.tags_button.setEnabled(bool(rows))
+        if self._busy:
+            ready, _problems = self._resolved(rows) if rows else ([], [])
+            self.ok_button.setEnabled(bool(ready))
+            return
+        if not rows:
+            self.ok_button.setEnabled(False)
+            self.summary.setText("Select one or more images. Use Ctrl+click or Shift+click for several.")
+            return
+        ready, problems = self._resolved(rows)
+        self.ok_button.setEnabled(bool(ready))
+        if len(rows) == 1 and ready:
+            case = resolve_case(ready[0], self._settings)
+            phantom = case.phantom or "(choose on the case)"
+            operator = case.performed_by or "(not in the DICOM header)"
+            when = " ".join(part for part in (case.performed_date, case.performed_time) if part)
+            when = when or "(not in the DICOM header)"
+            self.summary.setText(
+                f"Machine {case.device_name}    Site {case.site}    "
+                f"Performed by {operator}    Date {when}    Phantom {phantom}"
+            )
+            return
+        if len(rows) == 1 and problems:
+            self.summary.setText(problems[0])
+            return
+        text = f"{len(ready)} of {len(rows)} selected images will be imported."
+        if problems:
+            text += "\n" + problems[0]
+        self.summary.setText(text)
+
+    def _accept_row(self, *_args):
+        ready, _problems = self._resolved(self._selected_indexes())
+        if not ready:
+            return
+        self.selected_rows = ready
+        self.selected = ready[0]
+        self.import_requested.emit()
+        self.hide()

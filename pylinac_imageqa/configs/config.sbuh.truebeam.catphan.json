@@ -1,0 +1,32 @@
+{
+    "catphan_model": "504",
+    "analysis_params": {
+        "hu_tolerance": 40,
+        "scaling_tolerance": 1,
+        "thickness_tolerance": 0.2,
+        "low_contrast_tolerance": 1,
+        "cnr_threshold": 15,
+        "zip_after": false,
+        "contrast_method": "Michelson",
+        "visibility_threshold": 0.15,
+        "thickness_slice_straddle": "auto",
+        "expected_hu_values": {
+            "Air": -1016.0,
+            "PMP": -196.0,
+            "50% Bone": 725.0,
+            "LDPE": -104.0,
+            "Poly": -47.0,
+            "Acrylic": 114.5,
+            "20% Bone": 237.0,
+            "Delrin": 365.5,
+            "Teflon": 1000.5
+        }
+    },
+    "publish_pdf_params": {
+        "filename": "result.pdf",
+        "notes": "This is notes",
+        "open_file": true,
+        "metadata": {},
+        "logo": "W:/RadOnc/Applications/pylinacgui/logo.jpg"
+    }
+}

@@ -1,0 +1,28 @@
+{
+  "analysis_params": {
+    "low_contrast_threshold": 0.01,
+    "high_contrast_threshold": 0.5,
+    "invert": false,
+    "ssd": 1480.0,
+    "low_contrast_method": "Michelson",
+    "visibility_threshold": 10,
+    "x_adjustment": 0,
+    "y_adjustment": 0,
+    "angle_adjustment": -1.0,
+    "roi_size_factor": 1,
+    "scaling_factor": 0.99
+  },
+  "pass_fail": {
+    "median_contrast_min": 0.04,
+    "median_cnr_min": 11,
+    "low_contrast_rois_seen_min": 18,
+    "integral_uniformity_min": 98,
+    "relative_mtf_50_min": 1.05
+  },
+  "publish_pdf_params": {
+    "open_file": true,
+    "metadata": {},
+    "logo": "logo.jpg",
+    "results_font_size": 9
+  }
+}

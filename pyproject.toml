@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pylinac-imageqa"
+version = "0.1.1"
+description = "Pylinac image QA with a CTQA-style case window"
+requires-python = ">=3.10"
+dependencies = [
+    "PyQt5",
+    "pydicom",
+    "numpy",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+pylinac-imageqa = "pylinac_imageqa.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pylinac_imageqa*"]
+
+[tool.setuptools.package-data]
+pylinac_imageqa = ["configs/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

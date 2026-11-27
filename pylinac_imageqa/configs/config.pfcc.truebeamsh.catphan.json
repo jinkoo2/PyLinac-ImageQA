@@ -1,0 +1,32 @@
+{
+  "catphan_model": "604",
+  "analysis_params": {
+    "hu_tolerance": 100,
+    "scaling_tolerance": 1,
+    "thickness_tolerance": 0.2,
+    "low_contrast_tolerance": 1,
+    "cnr_threshold": 15,
+    "zip_after": false,
+    "contrast_method": "Michelson",
+    "visibility_threshold": 0.15,
+    "thickness_slice_straddle": "auto",
+    "expected_hu_values": {
+      "Air": -998.1,
+      "PMP": -188.8,
+      "50% Bone": 809.5,
+      "LDPE": -96.6,
+      "Poly": -36.6,
+      "Acrylic": 126.1,
+      "20% Bone": 278.6,
+      "Delrin": 370.5,
+      "Teflon": 1015.8
+    }
+  },
+  "publish_pdf_params": {
+    "filename": "result.pdf",
+    "notes": "",
+    "open_file": false,
+    "metadata": {},
+    "logo": "logo.jpg"
+  }
+}

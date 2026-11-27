@@ -1,0 +1,11 @@
+settings.json
+_case_index.json
+_users/
+_watch_state.json
+_logs/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/

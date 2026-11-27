@@ -1,0 +1,94 @@
+"""Launch the window, or the import-folder watcher."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+
+
+KNOWN_COMMANDS = {"gui", "watch", "service"}
+PARENT_FLAGS = {"-h", "--help", "-v", "--verbose"}
+
+
+def _insert_command(tokens: list[str], command: str) -> list[str]:
+    index = 0
+    while index < len(tokens) and tokens[index] in PARENT_FLAGS:
+        index += 1
+    return tokens[:index] + [command] + tokens[index:]
+
+
+def prepare_argv(argv: list[str] | None = None) -> list[str]:
+    """Default to the GUI. ``--mode service`` and the service command start the watcher."""
+    raw = list(sys.argv[1:] if argv is None else argv)
+    mode: str | None = None
+    out: list[str] = []
+    index = 0
+    while index < len(raw):
+        token = raw[index]
+        if token == "--mode" and index + 1 < len(raw):
+            mode = raw[index + 1].strip().lower()
+            index += 2
+            continue
+        if token.startswith("--mode="):
+            mode = token.split("=", 1)[1].strip().lower()
+            index += 1
+            continue
+        out.append(token)
+        index += 1
+    existing = next((token for token in out if token in KNOWN_COMMANDS), None)
+    if existing == "service":
+        out = ["watch" if token == "service" else token for token in out]
+        existing = "watch"
+    wanted: str | None = None
+    if mode in ("service", "watch"):
+        wanted = "watch"
+    elif mode == "gui":
+        wanted = "gui"
+    elif existing is None and not (out and out[0] in ("-h", "--help")):
+        wanted = "gui"
+    if wanted and existing is None:
+        out = _insert_command(out, wanted)
+    elif wanted and existing and existing != wanted:
+        out = [wanted if token == existing else token for token in out]
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="pylinac-imageqa",
+        epilog=(
+            "With no command, opens the GUI. Use --mode service (or the watch command) "
+            "to watch each machine import folder, import new cases, run analysis, and "
+            "push them to DocuForms. A machine is watched only when its Watch switch is on. "
+            "A case is analyzed only when that machine and phantom combination is checked."
+        ),
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("gui", "service"),
+        help="gui (default) or service (import folder watcher)",
+    )
+    parser.add_argument("-v", "--verbose", action="store_true")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("gui", help="open the ImageQA window")
+    sub.add_parser("watch", help="watch import folders and process new cases")
+    args = parser.parse_args(prepare_argv(argv))
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
+    if args.cmd == "gui":
+        from .gui import run_app
+
+        return run_app()
+    if args.cmd == "watch":
+        from .watcher import watch
+
+        try:
+            watch()
+        except KeyboardInterrupt:
+            print("Watcher stopped.", file=sys.stderr)
+            return 0
+        return 0
+    return 2

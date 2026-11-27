@@ -1,0 +1,233 @@
+"""Settings file next to the project."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+DEFAULT_IMPORT_REGEX = (
+    r"^\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])_([01]\d|2[0-3])-[0-5]\d-[0-5]\d$"
+)
+TBSH_IMPORT_FOLDER = r"\\varianfs\VA_TRANSFER\QA\TBSH_QA"
+TB_MONTHLY_IMPORT_FOLDER = r"\\varianfs\VA_TRANSFER\QA\TB_Monthly"
+EDGE_MONTHLY_IMPORT_FOLDER = r"\\varianfs\VA_TRANSFER\QA\Edge Monthly"
+DEFAULT_DOCUFORMS_URL = "https://roweb3.uhmc.sbuh.stonybrook.edu:9001"
+DEFAULT_IMAGE_LABELER_3D = r"D:\MachineQA\tools\ImageLabeler3D-windows-x64\ImageLabeler3D.exe"
+DEFAULT_IMAGE_LABELER_2D = r"D:\MachineQA\tools\ImageLabeler2D-windows-x64\ImageLabeler2D.exe"
+
+DEFAULT_PHANTOMS = [
+    {"id": "CatPhan", "name": "CatPhan", "dim": 3},
+    {"id": "QCkV", "name": "Standard Imaging QC-kV", "dim": 2},
+    {"id": "QC3", "name": "Standard Imaging QC-3 (MV)", "dim": 2},
+    {"id": "FC2MV", "name": "Standard Imaging FC-2 (MV)", "dim": 2},
+    {"id": "LeedsTOR", "name": "Leeds TOR (kV)", "dim": 2},
+    {"id": "LasVegas", "name": "Las Vegas (MV)", "dim": 2},
+]
+# Folder names and case files written before the id change.
+PHANTOM_ID_ALIASES = {"fc2": "FC2MV"}
+
+
+def canonical_phantom_id(phantom: str) -> str:
+    """Current phantom id. Older FC-2 cases were stored as FC2."""
+    text = str(phantom or "").strip()
+    return PHANTOM_ID_ALIASES.get(text.lower(), text)
+
+
+def folder_phantom_ids(phantom_ids: list[str]) -> list[str]:
+    """Ids plus retired ids, so existing output folders still parse."""
+    ids = [str(item) for item in phantom_ids if str(item)]
+    known = {item.lower() for item in ids}
+    for old, new in PHANTOM_ID_ALIASES.items():
+        if new.lower() in known and old not in known:
+            ids.append(old)
+    return ids
+
+
+ENV_SETTINGS = "PYLINAC_IMAGEQA_SETTINGS"
+
+
+def project_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def settings_path() -> Path:
+    override = str(os.environ.get(ENV_SETTINGS) or "").strip()
+    if override:
+        return Path(override)
+    return project_root() / "settings.json"
+
+
+def sample_path() -> Path:
+    return project_root() / "settings.sample.json"
+
+
+def default_import_folder(machine_id: str) -> str:
+    key = str(machine_id or "").lower()
+    if key == "truebeamsh":
+        return TBSH_IMPORT_FOLDER
+    if key == "edge":
+        return EDGE_MONTHLY_IMPORT_FOLDER
+    return TB_MONTHLY_IMPORT_FOLDER
+
+
+def as_bool(value, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off", ""}:
+        return False
+    return default
+
+
+def _email_settings(raw: dict) -> dict:
+    block = raw.get("Email") if isinstance(raw.get("Email"), dict) else {}
+    try:
+        port = int(block.get("port") or 25)
+    except (TypeError, ValueError):
+        port = 25
+    return {
+        "from_user": str(block.get("from_user") or "").strip(),
+        "domain": str(block.get("domain") or "").strip(),
+        "host": str(block.get("host") or "").strip(),
+        "port": port,
+        "enable_ssl": as_bool(block.get("enable_ssl"), False),
+    }
+
+
+def _watcher_settings(raw: dict) -> dict:
+    block = raw.get("Watcher") if isinstance(raw.get("Watcher"), dict) else {}
+    try:
+        poll = float(block.get("poll_sec") or 15)
+    except (TypeError, ValueError):
+        poll = 15.0
+    return {"poll_sec": poll if poll > 0 else 15.0}
+
+
+def _auto_process_list(value, phantom_ids: list[str]) -> list[str]:
+    """Phantom ids this machine may analyze automatically."""
+    known = {}
+    for phantom_id in phantom_ids:
+        known[canonical_phantom_id(phantom_id).casefold()] = phantom_id
+    if isinstance(value, dict):
+        raw_ids = [key for key, flag in value.items() if as_bool(flag)]
+    elif isinstance(value, list):
+        raw_ids = value
+    else:
+        raw_ids = []
+    chosen: list[str] = []
+    seen: set[str] = set()
+    for item in raw_ids:
+        phantom_id = known.get(canonical_phantom_id(str(item or "").strip()).casefold())
+        if phantom_id is None or phantom_id.casefold() in seen:
+            continue
+        seen.add(phantom_id.casefold())
+        chosen.append(phantom_id)
+    return chosen
+
+
+def _string_list(value) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = value.split(",")
+    return [str(item).strip() for item in value if str(item).strip()]
+
+
+def normalize(data: dict | None) -> dict:
+    raw = dict(data or {})
+    phantoms = []
+    source = raw.get("Phantoms") if raw.get("Phantoms") else DEFAULT_PHANTOMS
+    for item in source:
+        if not isinstance(item, dict):
+            continue
+        phantom_id = str(item.get("id") or "").strip()
+        if not phantom_id:
+            continue
+        try:
+            dim = int(item.get("dim") or 2)
+        except (TypeError, ValueError):
+            dim = 2
+        phantoms.append(
+            {
+                "id": phantom_id,
+                "name": str(item.get("name") or phantom_id).strip(),
+                "dim": 3 if dim == 3 else 2,
+            }
+        )
+    phantom_ids = [str(item["id"]) for item in phantoms]
+    machines = []
+    for item in raw.get("Machines") or []:
+        if not isinstance(item, dict):
+            continue
+        machine_id = str(item.get("id") or "").strip()
+        if not machine_id:
+            continue
+        machines.append(
+            {
+                "id": machine_id,
+                "name": str(item.get("name") or machine_id).strip(),
+                "site": str(item.get("site") or "").strip(),
+                "serial": str(item.get("serial") or "").strip(),
+                "station_names": _string_list(item.get("station_names")),
+                "import_base_folder": str(
+                    item.get("import_base_folder") or default_import_folder(machine_id)
+                ).strip(),
+                "import_folder_regex": str(item.get("import_folder_regex") or DEFAULT_IMPORT_REGEX).strip(),
+                "watch": as_bool(item.get("watch"), False),
+                "auto_process": _auto_process_list(item.get("auto_process"), phantom_ids),
+            }
+        )
+    raw["Institution"] = str(raw.get("Institution") or "").strip()
+    raw["OutputFolder"] = str(raw.get("OutputFolder") or "").strip()
+    raw["ConfigFolder"] = str(raw.get("ConfigFolder") or "").strip()
+    raw["DocuFormsUrl"] = str(raw.get("DocuFormsUrl") or DEFAULT_DOCUFORMS_URL).strip()
+    raw["ImageLabeler3D"] = str(raw.get("ImageLabeler3D") or DEFAULT_IMAGE_LABELER_3D).strip()
+    raw["ImageLabeler2D"] = str(raw.get("ImageLabeler2D") or DEFAULT_IMAGE_LABELER_2D).strip()
+    raw.pop("PylinacGuiDir", None)
+    raw["Machines"] = machines
+    raw["Phantoms"] = phantoms
+    raw["Email"] = _email_settings(raw)
+    raw["Watcher"] = _watcher_settings(raw)
+    return raw
+
+
+def load_settings(path: Path | None = None) -> dict:
+    path = Path(path) if path else settings_path()
+    if path.is_file():
+        return normalize(json.loads(path.read_text(encoding="utf-8")))
+    sample = sample_path()
+    if sample.is_file() and path == settings_path():
+        return normalize(json.loads(sample.read_text(encoding="utf-8")))
+    return normalize({})
+
+
+def save_settings(data: dict, path: Path | None = None) -> None:
+    path = Path(path) if path else settings_path()
+    existing: dict = {}
+    if path.is_file():
+        existing = json.loads(path.read_text(encoding="utf-8"))
+    cleaned = normalize(data)
+    existing["Institution"] = cleaned["Institution"]
+    existing["OutputFolder"] = cleaned["OutputFolder"]
+    existing["ConfigFolder"] = cleaned["ConfigFolder"]
+    if "DocuFormsUrl" in (data or {}):
+        existing["DocuFormsUrl"] = cleaned["DocuFormsUrl"]
+    elif not str(existing.get("DocuFormsUrl") or "").strip():
+        existing["DocuFormsUrl"] = cleaned["DocuFormsUrl"]
+    existing["ImageLabeler3D"] = cleaned["ImageLabeler3D"]
+    existing["ImageLabeler2D"] = cleaned["ImageLabeler2D"]
+    existing.pop("PylinacGuiDir", None)
+    existing["Machines"] = cleaned["Machines"]
+    existing["Phantoms"] = cleaned["Phantoms"]
+    existing["Email"] = cleaned["Email"]
+    existing["Watcher"] = cleaned["Watcher"]
+    path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+
+
+def output_dir(settings: dict) -> Path:
+    return Path(str(settings.get("OutputFolder") or "").strip())
