@@ -93,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
 
         return run_app()
     if args.cmd == "watch":
+        from .settings import SettingsError
         from .watcher import watch
 
         try:
@@ -100,5 +101,8 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             print("Watcher stopped.", file=sys.stderr)
             return 0
+        except SettingsError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
         return 0
     return 2

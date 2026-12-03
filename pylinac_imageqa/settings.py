@@ -197,13 +197,37 @@ def normalize(data: dict | None) -> dict:
     return raw
 
 
+class SettingsError(Exception):
+    """settings.json could not be read."""
+
+
+def read_settings_json(path: Path) -> dict:
+    """Load a settings file, or raise SettingsError with the file and the JSON problem."""
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SettingsError(f"Could not read settings file:\n{path}\n\n{exc}") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SettingsError(
+            "settings.json is not valid JSON.\n"
+            f"{path}\n\n"
+            f"Line {exc.lineno}, column {exc.colno}: {exc.msg}"
+        ) from exc
+    if not isinstance(data, dict):
+        raise SettingsError(f"settings.json must be a JSON object.\n{path}")
+    return data
+
+
 def load_settings(path: Path | None = None) -> dict:
     path = Path(path) if path else settings_path()
     if path.is_file():
-        return normalize(json.loads(path.read_text(encoding="utf-8")))
+        return normalize(read_settings_json(path))
     sample = sample_path()
     if sample.is_file() and path == settings_path():
-        return normalize(json.loads(sample.read_text(encoding="utf-8")))
+        return normalize(read_settings_json(sample))
     return normalize({})
 
 
@@ -211,7 +235,7 @@ def save_settings(data: dict, path: Path | None = None) -> None:
     path = Path(path) if path else settings_path()
     existing: dict = {}
     if path.is_file():
-        existing = json.loads(path.read_text(encoding="utf-8"))
+        existing = read_settings_json(path)
     cleaned = normalize(data)
     existing["Institution"] = cleaned["Institution"]
     existing["OutputFolder"] = cleaned["OutputFolder"]

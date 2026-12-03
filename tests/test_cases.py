@@ -165,6 +165,18 @@ def test_import_copies_dicom_files_into_the_case_folder(tmp_path: Path):
     assert (folder / "input_001.dcm").read_text(encoding="utf-8") == "two"
     assert case.files == [str(folder / "input_000.dcm"), str(folder / "input_001.dcm")]
     assert (folder / "case.json").is_file()
+    copied: list[str] = []
+    again = ImageCase(
+        site="PFCC",
+        device="TruebeamSH",
+        phantom="CatPhan",
+        dim=3,
+        performed_date="2025-12-31",
+        performed_time="14:20:49",
+        files=[str(source / "one.dcm"), str(source / "two.dcm")],
+    )
+    store_imported_case(again, tmp_path / "out", on_file=copied.append)
+    assert len(copied) == 2
     (source / "one.dcm").unlink()
     target = prepare_inputs(case, lambda _message: None)
     assert target == folder

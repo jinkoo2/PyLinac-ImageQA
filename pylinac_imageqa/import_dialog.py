@@ -22,6 +22,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
 )
 
+from .cases import import_copy_count, store_imported_case
 from .dicom_dump import first_dicom_file
 from .icons import app_icon, set_button_icon
 from .dicom_scan import parse_named_child_folders
@@ -75,6 +76,51 @@ class ScanWorker(QThread):
             self.finished_ok.emit(
                 {"series": rows, "reused": stats.get("reused", 0), "read": stats.get("read", 0)}
             )
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class ImportWorker(QThread):
+    finished_ok = pyqtSignal(object, object)
+    failed = pyqtSignal(str)
+    progress = pyqtSignal(int, int, str)
+
+    def __init__(self, rows: list[dict], settings: dict, destination: str, parent=None):
+        super().__init__(parent)
+        self.rows = rows
+        self.settings = settings
+        self.destination = destination
+
+    def run(self):
+        try:
+            cases = []
+            problems: list[str] = []
+            pending = []
+            total = 0
+            for series in self.rows:
+                label = series.get("description") or series.get("modality") or "image"
+                try:
+                    case = resolve_case(series, self.settings)
+                except MatchError as exc:
+                    problems.append(f"{label}: {exc}")
+                    continue
+                pending.append((label, case))
+                total += import_copy_count(case)
+            done = 0
+            self.progress.emit(0, total, "")
+            for label, case in pending:
+                def on_file(_path: str, label: str = str(label)) -> None:
+                    nonlocal done
+                    done += 1
+                    self.progress.emit(done, total, label)
+
+                try:
+                    store_imported_case(case, Path(self.destination), on_file=on_file)
+                except (OSError, ValueError, FileNotFoundError) as exc:
+                    problems.append(f"{label}: {exc}")
+                    continue
+                cases.append(case)
+            self.finished_ok.emit(cases, problems)
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -157,9 +203,12 @@ class ImportDialog(QDialog):
         self._worker: QThread | None = None
         self.selected: dict | None = None
         self.selected_rows: list[dict] = []
+        self.imported_cases: list = []
+        self.import_problems: list[str] = []
         self._folder_regex = folder_regex
         self._machine_id = str(machine_id or "")
         self._allow_close = False
+        self._importing = False
 
         self.folder_edit = QLineEdit(folder)
         self.browse_button = QPushButton("Browse…")
@@ -227,6 +276,7 @@ class ImportDialog(QDialog):
         buttons.accepted.connect(self._accept_row)
         buttons.rejected.connect(self._dismiss)
         self.ok_button = buttons.button(QDialogButtonBox.Ok)
+        self.cancel_button = buttons.button(QDialogButtonBox.Cancel)
         self.ok_button.setText("Import")
         self.ok_button.setEnabled(False)
 
@@ -264,6 +314,8 @@ class ImportDialog(QDialog):
         self._dismiss()
 
     def _dismiss(self) -> None:
+        if self._importing:
+            return
         self.dismissed.emit()
         self.hide()
 
@@ -297,6 +349,8 @@ class ImportDialog(QDialog):
         if self._wait_cursor:
             QApplication.restoreOverrideCursor()
             self._wait_cursor = False
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
         self.progress.hide()
         rows = self._selected_indexes()
         ready, _problems = self._resolved(rows) if rows else ([], [])
@@ -319,6 +373,8 @@ class ImportDialog(QDialog):
         generation = self._scan_gen
         self._release_worker()
         self._set_busy(True)
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
         self.summary.setText("Looking for empty folders…")
         worker = EmptyFolderWorker(folder)
         worker.progress.connect(lambda count, gen=generation: self._on_empty_progress(count, gen))
@@ -357,6 +413,8 @@ class ImportDialog(QDialog):
         generation = self._scan_gen
         self._release_worker()
         self._set_busy(True, wait=False)
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
         self._fill_table([])
         self.summary.setText("Reading DICOM…")
         worker = ScanWorker(folder, self._folder_regex, str(self._parse_cache_path()))
@@ -419,6 +477,8 @@ class ImportDialog(QDialog):
         if generation != self._scan_gen:
             return
         self._worker = None
+        self._importing = False
+        self.cancel_button.setEnabled(True)
         self._set_busy(False)
         self.summary.setText(message)
 
@@ -633,10 +693,64 @@ class ImportDialog(QDialog):
         self.summary.setText(text)
 
     def _accept_row(self, *_args):
+        if self._busy or self._importing:
+            return
         ready, _problems = self._resolved(self._selected_indexes())
         if not ready:
             return
+        destination = output_dir(self._settings)
+        if not str(destination):
+            self.summary.setText("Set the output folder in Settings.")
+            return
         self.selected_rows = ready
         self.selected = ready[0]
+        self.imported_cases = []
+        self.import_problems = []
+        total = sum(len(series.get("files") or []) for series in ready)
+        self._scan_gen += 1
+        generation = self._scan_gen
+        self._release_worker()
+        self._importing = True
+        self.cancel_button.setEnabled(False)
+        self.progress.setRange(0, max(total, 1))
+        self.progress.setValue(0)
+        self.progress.setFormat("Importing %v of %m")
+        self.progress.setTextVisible(True)
+        self._set_busy(True, wait=False)
+        self.summary.setText("Importing…")
+        worker = ImportWorker(ready, self._settings, str(destination))
+        worker.progress.connect(
+            lambda done, count, label, gen=generation: self._on_import_progress(done, count, label, gen)
+        )
+        worker.finished_ok.connect(
+            lambda cases, problems, gen=generation: self._on_import_ok(cases, problems, gen)
+        )
+        worker.failed.connect(lambda message, gen=generation: self._on_scan_fail(message, gen))
+        self._worker = worker
+        worker.start()
+
+    def _on_import_progress(self, done: int, total: int, label: str, generation: int) -> None:
+        if generation != self._scan_gen:
+            return
+        total = max(int(total), 1)
+        self.progress.setMaximum(total)
+        self.progress.setValue(min(int(done), total))
+        name = f"{label} — " if label else ""
+        self.summary.setText(f"Importing {name}{done} of {total} file(s)")
+
+    def _on_import_ok(self, cases, problems, generation: int) -> None:
+        if generation != self._scan_gen:
+            return
+        self._worker = None
+        self.imported_cases = list(cases or [])
+        self.import_problems = list(problems or [])
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.show()
+        self.summary.setText("Opening the case…")
+        QApplication.processEvents()
         self.import_requested.emit()
+        self._importing = False
+        self.cancel_button.setEnabled(True)
+        self._set_busy(False)
         self.hide()

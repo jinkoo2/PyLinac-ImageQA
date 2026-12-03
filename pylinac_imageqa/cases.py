@@ -283,21 +283,27 @@ def _outside_sources(case: ImageCase) -> list[Path]:
     ]
 
 
-def _copy_sources(case: ImageCase, sources: list[Path]) -> list[str]:
+def _copy_sources(case: ImageCase, sources: list[Path], on_file=None) -> list[str]:
     if case.folder is None:
         raise ValueError("Case folder is not set.")
     for old in case.folder.glob("input*.dcm"):
         old.unlink()
     copied: list[str] = []
+
+    def copied_file(dest: Path) -> None:
+        copied.append(str(dest))
+        if on_file is not None:
+            on_file(str(dest))
+
     if case.dim == 2:
         dest = case.folder / "input.dcm"
         shutil.copy(sources[0], dest)
-        copied.append(str(dest))
+        copied_file(dest)
     else:
         for index, source in enumerate(sources):
             dest = case.folder / f"input_{index:03d}.dcm"
             shutil.copy(source, dest)
-            copied.append(str(dest))
+            copied_file(dest)
     return copied
 
 
@@ -327,8 +333,21 @@ def relocate_case(case: ImageCase, output: Path) -> None:
     case.folder = desired
 
 
-def store_imported_case(case: ImageCase, output: Path) -> ImageCase:
-    """Create the case folder and copy the source DICOM files into it."""
+def import_copy_count(case: ImageCase) -> int:
+    """How many DICOM files Import will copy for this case."""
+    sources = _outside_sources(case)
+    if not sources:
+        return 0
+    if case.dim == 2:
+        return 1
+    return len(sources)
+
+
+def store_imported_case(case: ImageCase, output: Path, on_file=None) -> ImageCase:
+    """Create the case folder and copy the source DICOM files into it.
+
+    ``on_file`` is called with the destination path after each file is copied.
+    """
     output = Path(output)
     if not str(output):
         raise ValueError("Set the output folder in Settings.")
@@ -340,7 +359,7 @@ def store_imported_case(case: ImageCase, output: Path) -> ImageCase:
     case.folder.mkdir(parents=True, exist_ok=True)
     sources = _outside_sources(case)
     if sources:
-        case.files = _copy_sources(case, sources)
+        case.files = _copy_sources(case, sources, on_file=on_file)
     else:
         existing = dicom_files_in_case(case.folder)
         if not existing:

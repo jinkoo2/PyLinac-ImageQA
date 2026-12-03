@@ -27,11 +27,10 @@ from .emailer import send_analysis_report
 from .icons import app_icon, app_pixmap, button_icon
 from .case_page import CasePage
 from .case_index import cached_cases, folder_key, remember_case
-from .cases import ImageCase, case_title, load_case, relocate_case, store_imported_case, write_case
+from .cases import ImageCase, case_title, load_case, relocate_case, write_case
 from .import_dialog import ImportDialog
-from .match import MatchError, resolve_case
 from .open_dialog import CaseListWorker, OpenCaseDialog
-from .settings import load_settings, output_dir, save_settings
+from .settings import SettingsError, load_settings, output_dir, save_settings
 from .settings_dialog import SettingsDialog
 from .user_settings_dialog import UserSettingsDialog
 
@@ -337,28 +336,20 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_TITLE, "Set the output folder in Settings.")
             return
         opened = 0
-        problems: list[str] = []
-        for series in dialog.selected_rows:
-            label = series.get("description") or series.get("modality") or "image"
+        problems = list(dialog.import_problems)
+        for case in dialog.imported_cases:
             try:
-                case = resolve_case(series, self.settings)
-                store_imported_case(case, destination)
-                try:
-                    remember_case(case, destination)
-                except OSError:
-                    pass
-            except MatchError as exc:
-                problems.append(f"{label}: {exc}")
-                continue
-            except (OSError, ValueError, FileNotFoundError) as exc:
-                problems.append(f"{label}: {exc}")
-                continue
+                remember_case(case, destination)
+            except OSError:
+                pass
             self._open_tab(case)
             opened += 1
         if problems:
             QMessageBox.warning(self, APP_TITLE, "\n\n".join(problems))
         if opened:
             self.statusBar().showMessage(f"Imported {opened} image(s)")
+        elif problems:
+            self.statusBar().showMessage("Import did not finish")
         else:
             self.statusBar().showMessage("Machine was not recognized")
 
@@ -703,6 +694,10 @@ def run_app() -> int:
     font = app.font()
     font.setPointSize(max(font.pointSize() + 3, 13))
     app.setFont(font)
-    window = MainWindow()
+    try:
+        window = MainWindow()
+    except SettingsError as exc:
+        QMessageBox.critical(None, APP_TITLE, str(exc))
+        return 1
     window.show_saved()
     return app.exec_()

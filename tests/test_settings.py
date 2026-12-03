@@ -1,8 +1,12 @@
 import json
 
+import pytest
+
 from pylinac_imageqa.settings import (
     EDGE_MONTHLY_IMPORT_FOLDER,
+    SettingsError,
     TBSH_IMPORT_FOLDER,
+    load_settings,
     normalize,
 )
 
@@ -22,6 +26,17 @@ def test_import_folders_default_by_machine():
     assert by_id["Edge"]["import_base_folder"] == EDGE_MONTHLY_IMPORT_FOLDER
     assert "\\d{2}" in by_id["Edge"]["import_folder_regex"]
     assert data["ConfigFolder"] == ""
+
+
+def test_invalid_settings_json_reports_the_line(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text('{\n  "Institution": "A"\n  "OutputFolder": "B"\n}\n', encoding="utf-8")
+    with pytest.raises(SettingsError) as caught:
+        load_settings(path)
+    message = str(caught.value)
+    assert "not valid JSON" in message
+    assert "Line 3" in message
+    assert str(path) in message
 
 
 def test_config_folder_is_kept():
