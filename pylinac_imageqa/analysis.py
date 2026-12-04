@@ -164,8 +164,16 @@ def _measured(result: dict, source: str):
 
 
 def phantom_pass_fail(result: dict, config: dict | None) -> list[dict]:
-    """Compare Las Vegas or Leeds TOR with its config minimums. Higher values pass."""
+    """Compare Las Vegas or Leeds TOR with its config minimums. Higher values pass.
+
+    JawCalBBMVOpen rows come from the result itself (its tolerances are in
+    analysis_params) and carry a ``limit`` text instead of a minimum.
+    """
     kind = str((result or {}).get("analysis_type") or "").strip().lower()
+    if kind == "jawcalbbmvopen":
+        from .phantoms.jawcalbbmvopen import pass_fail_rows
+
+        return pass_fail_rows(result)
     if kind == "las vegas":
         checks = _LAS_VEGAS_CHECKS
     elif kind.startswith("leeds"):

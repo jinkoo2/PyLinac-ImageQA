@@ -66,6 +66,10 @@ def test_config_uses_the_baseline_case_instead_of_search_rects():
     assert saved["analysis_params"]["spd_mm"] == 1000
     assert saved["analysis_params"]["sid_mm"] == 1500
     assert saved["analysis_params"]["nominal_side_mm"] == 200
+    assert saved["analysis_params"]["side_tolerance_mm"] == 2
+    assert saved["analysis_params"]["center_tolerance_mm"] == 2
+    assert default_config()["analysis_params"]["side_tolerance_mm"] == 2
+    assert default_config()["analysis_params"]["center_tolerance_mm"] == 2
     assert saved["analysis_params"]["baseline_case_file"] == "baseline_case.json"
 
 
@@ -194,3 +198,71 @@ def test_a_rigid_shift_transfers_the_reference_bbs():
         center = result["centers_mm"][name]
         assert center["x"] == pytest.approx(manual[name][0] - 4.0 * SPACING, abs=0.15)
         assert center["y"] == pytest.approx(manual[name][1] + 3.0 * SPACING, abs=0.15)
+
+
+def test_registration_uses_the_reg_segmentation_of_the_baseline():
+    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    result = analyze_image(_image("case1"), SPACING, config["analysis_params"])
+    assert result["registration_roi"] == "REG segmentation"
+    assert abs(result["registration"]["angle_deg"]) < 0.01
+
+
+def test_a_rotation_and_shift_transfer_the_reference_bbs():
+    from scipy.ndimage import rotate, shift
+
+    image = _image("case1")
+    _, manual = _workspace("case1")
+    background = float(np.median(image))
+    moved = rotate(image, 2.0, reshape=False, order=1, cval=background)
+    moved = shift(moved, shift=(5.0, -7.0), order=1, cval=background)
+    result = analyze_image(moved, SPACING, {"spd_mm": 1000, "sid_mm": 1500, "nominal_side_mm": 200})
+    center = 639 / 2.0 * SPACING
+    angle = np.deg2rad(-2.0)
+    for name in BB_NAMES:
+        dx = manual[name][0] - center
+        dy = manual[name][1] - center
+        expected_x = center + np.cos(angle) * dx - np.sin(angle) * dy - 7.0 * SPACING
+        expected_y = center + np.sin(angle) * dx + np.cos(angle) * dy + 5.0 * SPACING
+        got = result["centers_mm"][name]
+        assert np.hypot(got["x"] - expected_x, got["y"] - expected_y) < 0.15, name
+
+
+def test_sides_and_center_offset_pass_within_tolerance():
+    from pylinac_imageqa.analysis import phantom_pass_fail
+
+    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    result = analyze_image(_image("case1"), SPACING, config["analysis_params"])
+    assert result["side_tolerance_mm"] == 2
+    assert result["center_tolerance_mm"] == 2
+    for key, difference in result["side_differences_mm"].items():
+        assert result["side_passed"][key] == ("PASS" if abs(difference) <= 2 else "FAIL")
+    magnitude = result["center_offset_mm"]["magnitude"]
+    assert result["center_offset_passed"] == ("PASS" if magnitude <= 2 else "FAIL")
+    rows = phantom_pass_fail(result, config)
+    assert [row["field"] for row in rows] == [
+        "side_tl_tr", "side_tr_br", "side_br_bl", "side_bl_tl", "center_offset"
+    ]
+    for row in rows[:-1]:
+        assert row["passed"] == (abs(row["value"] - 200) <= 2)
+    assert rows[-1]["passed"] == (rows[-1]["value"] <= 2)
+    assert rows[0]["limit"] == "200 \u00b1 2"
+    assert rows[-1]["limit"] == "\u2264 2"
+    overall = all(row["passed"] for row in rows)
+    assert result["passed"] == ("PASS" if overall else "FAIL")
+    report = "\n".join(result_lines(result))
+    assert f"Overall: {result['passed']}" in report
+
+
+def test_tight_tolerances_fail():
+    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    params = dict(config["analysis_params"], side_tolerance_mm=0.0, center_tolerance_mm=0.0)
+    result = analyze_image(_image("case3"), SPACING, params)
+    assert result["center_offset_passed"] == "FAIL"
+    assert "FAIL" in result["side_passed"].values()
+    assert result["passed"] == "FAIL"
+    assert "Overall: FAIL" in "\n".join(result_lines(result))
+
+
+def test_negative_tolerance_is_rejected():
+    with pytest.raises(ValueError):
+        analyze_image(_image("case1"), SPACING, {"side_tolerance_mm": -1})

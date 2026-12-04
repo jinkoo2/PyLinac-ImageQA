@@ -2,10 +2,10 @@
 
 The phantom is rigid. The reference image and five BB positions are the
 workspace named by baseline_case_file, in the config's .data folder. A new
-image is registered
-to that reference with a rigid transform, using normalized cross-correlation
-of the central 4 cm square. The same transform carries the reference BBs onto
-the new image. The four outer BBs form a 20 cm square in the image coordinate
+image is registered to that reference with a rigid transform, using
+normalized cross-correlation over the pixels of the workspace's REG
+segmentation (the central 4 cm square if the workspace has no REG layer).
+The same transform carries the reference BBs onto the new image. The four outer BBs form a 20 cm square in the image coordinate
 system. Pixel spacing is already in that plane, so the source distances are
 not used to scale the sides again.
 """
@@ -25,9 +25,12 @@ OUTER_DIAGONALS = (("TL", "BR"), ("TR", "BL"))
 DEFAULT_SPD_MM = 1000.0
 DEFAULT_SID_MM = 1500.0
 DEFAULT_SIDE_MM = 200.0
-CENTRAL_MM = 40.0
+DEFAULT_SIDE_TOLERANCE_MM = 2.0
+DEFAULT_CENTER_TOLERANCE_MM = 2.0
+CENTRAL_MM = 40.0  # fallback registration square when the baseline has no REG layer
 SEARCH_MARGIN_MM = 20.0
 MAX_ANGLE_DEG = 5.0
+REGISTRATION_LAYER = "REG"
 _WORKSPACE_FILE_KEY = "baseline_case_file"
 _REFERENCE: dict = {}
 
@@ -56,6 +59,8 @@ def default_config() -> dict:
             "spd_mm": DEFAULT_SPD_MM,
             "sid_mm": DEFAULT_SID_MM,
             "nominal_side_mm": DEFAULT_SIDE_MM,
+            "side_tolerance_mm": DEFAULT_SIDE_TOLERANCE_MM,
+            "center_tolerance_mm": DEFAULT_CENTER_TOLERANCE_MM,
             "baseline_case_file": "baseline_case.json",
         },
         "publish_pdf_params": {
@@ -157,6 +162,104 @@ def _read_reference_image(workspace: Path) -> tuple[np.ndarray, float, tuple[flo
     return image, sx, (ox, oy)
 
 
+def _read_mha_mask(path: Path, shape: tuple[int, int]) -> np.ndarray:
+    """Boolean 2D mask from a segmentation .mha (or .mhd) saved by the labeler."""
+    raw = path.read_bytes()
+    marker = b"ElementDataFile"
+    start = raw.find(marker)
+    if start < 0:
+        raise ValueError(f"{path.name} has no ElementDataFile entry.")
+    line_end = raw.find(b"\n", start)
+    if line_end < 0:
+        raise ValueError(f"{path.name} header is incomplete.")
+    header = raw[:line_end].decode("utf-8", errors="replace")
+    data_file = _mhd_value(header, "ElementDataFile")
+    if data_file.upper() == "LOCAL":
+        blob = raw[line_end + 1 :]
+    else:
+        blob = (path.parent / data_file).read_bytes()
+    try:
+        compressed = _mhd_value(header, "CompressedData").lower() == "true"
+    except ValueError:
+        compressed = False
+    if compressed:
+        blob = zlib.decompress(blob)
+    types = {
+        "MET_UCHAR": "u1",
+        "MET_CHAR": "i1",
+        "MET_USHORT": "<u2",
+        "MET_SHORT": "<i2",
+        "MET_UINT": "<u4",
+        "MET_INT": "<i4",
+        "MET_FLOAT": "<f4",
+        "MET_DOUBLE": "<f8",
+    }
+    element = _mhd_value(header, "ElementType")
+    if element not in types:
+        raise ValueError(f"{path.name} has an unsupported ElementType {element}.")
+    dims = [int(part) for part in _mhd_value(header, "DimSize").split()]
+    width, height = dims[0], dims[1]
+    if (height, width) != tuple(shape):
+        raise ValueError(
+            f"{path.name} is {width}x{height} pixels but the reference image is {shape[1]}x{shape[0]}."
+        )
+    values = np.frombuffer(blob, dtype=types[element])
+    if values.size < width * height:
+        raise ValueError(f"{path.name} has fewer pixels than its DimSize.")
+    return values[: width * height].reshape(height, width) != 0
+
+
+def _registration_mask(workspace: Path, document: dict, shape: tuple[int, int]) -> np.ndarray | None:
+    """The REG segmentation of the baseline workspace, or None if it has none."""
+    layers = document.get("segmentations")
+    layer = layers.get(REGISTRATION_LAYER) if isinstance(layers, dict) else None
+    if not isinstance(layer, dict) or not layer.get("file"):
+        return None
+    name = str(layer["file"])
+    if name != Path(name).name:
+        raise ValueError(f"The {REGISTRATION_LAYER} segmentation file must be a file name, not a path.")
+    path = Path(str(workspace) + ".data") / name
+    if not path.is_file():
+        raise FileNotFoundError(f"The {REGISTRATION_LAYER} segmentation file was not found.\n{path}")
+    mask = _read_mha_mask(path, shape)
+    if not mask.any():
+        raise ValueError(f"The {REGISTRATION_LAYER} segmentation of the baseline case is empty.")
+    return mask
+
+
+def _registration_template(image, spacing: float, origin, mask: np.ndarray | None) -> dict:
+    """Reference patch and its ROI weights, centered on the reference image center.
+
+    The patch is centered on the image center (the rotation center used when
+    the BBs are transferred) and is just large enough to hold the ROI at any
+    rotation, so rotating the patch never clips the ROI.
+    """
+    spacing_xy = (spacing, spacing)
+    if mask is None:
+        half = float(np.round(CENTRAL_MM / 2.0 / spacing)) * spacing
+        template = _sample(image, spacing_xy, origin, half, spacing)
+        return {
+            "template": template,
+            "weights": np.ones_like(template),
+            "half_mm": half,
+            "roi": f"central {CENTRAL_MM / 10:g} cm square",
+        }
+    rows, cols = np.nonzero(mask)
+    ox, oy = origin
+    cx, cy = image_center(image.shape, origin, spacing_xy)
+    # Farthest ROI pixel corner from the image center.
+    xs = ox + cols * spacing - cx
+    ys = oy + rows * spacing - cy
+    half = float(np.max(np.hypot(np.abs(xs) + spacing / 2.0, np.abs(ys) + spacing / 2.0))) + spacing
+    # Whole number of steps, so the patch and the search area share one grid
+    # (see _register); a half-step offset biases the angle search.
+    half = float(np.ceil(half / spacing)) * spacing
+    template = _sample(image, spacing_xy, origin, half, spacing)
+    weights = _sample(mask.astype(np.float64), spacing_xy, origin, half, spacing, cval=0.0)
+    weights = (weights >= 0.5).astype(np.float64)
+    return {"template": template, "weights": weights, "half_mm": half, "roi": f"{REGISTRATION_LAYER} segmentation"}
+
+
 def _reference_points(workspace: dict) -> dict:
     rects = {}
     for item in workspace.get("rects") or []:
@@ -193,26 +296,29 @@ def _load_reference(config_path: Path) -> dict:
             "Jaw calibration reference was not found.\n"
             f"Expected {workspace} next to {config_path.name}."
         )
-    image_file = Path(str(workspace) + ".data") / "input_image.zraw"
-    signature = (workspace.stat().st_mtime_ns, image_file.stat().st_mtime_ns if image_file.is_file() else 0)
+    data_dir = Path(str(workspace) + ".data")
+    signature = (workspace.stat().st_mtime_ns,) + tuple(
+        (item.name, item.stat().st_mtime_ns) for item in sorted(data_dir.glob("*")) if item.is_file()
+    ) if data_dir.is_dir() else (workspace.stat().st_mtime_ns,)
     cached = _REFERENCE.get(str(workspace))
     if cached is not None and cached["signature"] == signature:
         return cached
     document = json.loads(workspace.read_text(encoding="utf-8"))
     image, spacing, origin = _read_reference_image(workspace)
+    mask = _registration_mask(workspace, document, image.shape)
     record = {
         "image": image,
         "spacing": spacing,
         "origin": origin,
         "points": _reference_points(document),
-        "template": _sample(image, (spacing, spacing), origin, CENTRAL_MM / 2.0, spacing),
+        **_registration_template(image, spacing, origin, mask),
         "signature": signature,
     }
     _REFERENCE[str(workspace)] = record
     return record
 
 
-def _sample(image, spacing, origin, half_mm: float, step: float) -> np.ndarray:
+def _sample(image, spacing, origin, half_mm: float, step: float, cval: float | None = None) -> np.ndarray:
     """Square patch centered on the image, sampled every ``step`` millimeters."""
     sx, sy = spacing
     ox, oy = origin
@@ -230,8 +336,37 @@ def _sample(image, spacing, origin, half_mm: float, step: float) -> np.ndarray:
         np.asarray(image, dtype=np.float64),
         np.stack([grid_rows, grid_cols]),
         order=1,
-        cval=float(np.median(image)),
+        cval=float(np.median(image)) if cval is None else float(cval),
     )
+
+
+def _masked_ncc(search: np.ndarray, template: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """Normalized cross-correlation of ``template`` over ``search``, counting
+    only the template pixels where ``weights`` is 1. Same output shape as
+    ``skimage.feature.match_template`` (valid positions only)."""
+    from scipy.signal import fftconvolve
+
+    count = float(weights.sum())
+    if count < 2:
+        raise ValueError("The registration ROI has too few pixels.")
+    mean_t = float((template * weights).sum() / count)
+    centered = (template - mean_t) * weights
+    norm_t = float(np.sqrt((centered**2).sum()))
+
+    def correlate(a, kernel):
+        return fftconvolve(a, kernel[::-1, ::-1], mode="valid")
+
+    # Remove the search mean first so the sums of squares stay well conditioned.
+    search = search - float(np.mean(search))
+    numerator = correlate(search, centered)
+    window_sum = correlate(search, weights)
+    window_sq = correlate(search**2, weights)
+    variance = np.maximum(window_sq - window_sum**2 / count, 0.0)
+    denominator = norm_t * np.sqrt(variance)
+    score = np.full(numerator.shape, -1.0)
+    ok = denominator > 1e-9 * max(norm_t, 1.0)
+    score[ok] = numerator[ok] / denominator[ok]
+    return score
 
 
 def _subpixel_peak(score: np.ndarray) -> tuple[float, float, float]:
@@ -249,42 +384,51 @@ def _subpixel_peak(score: np.ndarray) -> tuple[float, float, float]:
     return axis(score[:, col], row), axis(score[row, :], col), float(score[row, col])
 
 
-def _best_shift(search: np.ndarray, template: np.ndarray, angle: float, rotate, match_template):
+def _best_shift(search: np.ndarray, template: np.ndarray, weights: np.ndarray, angle: float, rotate):
+    # Rotate the patch and its ROI together about the patch center.
     rotated = rotate(template, angle, reshape=False, order=1, cval=float(np.median(template)))
-    score = match_template(search, rotated)
+    rotated_weights = rotate(weights, angle, reshape=False, order=1, cval=0.0)
+    rotated_weights = (rotated_weights >= 0.5).astype(np.float64)
+    score = _masked_ncc(search, rotated, rotated_weights)
     row, col, peak = _subpixel_peak(score)
     return peak, row, col
 
 
-def _register_central(image, spacing, origin, reference: dict) -> tuple[float, float, float]:
-    """Rigid pose of the reference's central 4 cm patch on this image.
+def _register(image, spacing, origin, reference: dict) -> tuple[float, float, float]:
+    """Rigid pose of the reference registration ROI on this image.
 
-    The returned angle is the ``scipy.ndimage.rotate`` angle. A positive value
-    is the opposite of a counter-clockwise point rotation.
+    The similarity is normalized cross-correlation over the ROI pixels only
+    (the baseline's REG segmentation). The returned angle is the
+    ``scipy.ndimage.rotate`` angle. A positive value is the opposite of a
+    counter-clockwise point rotation.
     """
     from scipy.ndimage import rotate
-    from skimage.feature import match_template
 
     template = reference["template"]
+    weights = reference["weights"]
+    roi = reference["roi"]
     step = float(reference["spacing"])
-    search = _sample(image, spacing, origin, CENTRAL_MM / 2.0 + SEARCH_MARGIN_MM, step)
+    # The margin is a whole number of steps so search and template samples
+    # line up exactly at zero shift.
+    margin = float(np.round(SEARCH_MARGIN_MM / step)) * step
+    search = _sample(image, spacing, origin, reference["half_mm"] + margin, step)
     if search.shape[0] <= template.shape[0] or search.shape[1] <= template.shape[1]:
-        raise ValueError("The image does not cover the central 4 cm registration area.")
+        raise ValueError(f"The image does not cover the registration area ({roi}).")
     best = None
     for angle in np.linspace(-MAX_ANGLE_DEG, MAX_ANGLE_DEG, 21):
-        peak, row, col = _best_shift(search, template, float(angle), rotate, match_template)
+        peak, row, col = _best_shift(search, template, weights, float(angle), rotate)
         if best is None or peak > best[0]:
             best = (peak, float(angle), row, col)
     peak, angle, row, col = best
     for candidate in np.linspace(angle - 0.4, angle + 0.4, 17):
-        trial, trial_row, trial_col = _best_shift(search, template, float(candidate), rotate, match_template)
+        trial, trial_row, trial_col = _best_shift(search, template, weights, float(candidate), rotate)
         if trial > peak:
             peak, angle, row, col = trial, float(candidate), trial_row, trial_col
     half = (search.shape[0] - template.shape[0]) / 2.0
     tx = (col - half) * step
     ty = (row - half) * step
-    if abs(tx) >= SEARCH_MARGIN_MM - 0.5 or abs(ty) >= SEARCH_MARGIN_MM - 0.5:
-        raise ValueError("The central 4 cm patch moved outside the search range.")
+    if abs(tx) >= margin - 0.5 or abs(ty) >= margin - 0.5:
+        raise ValueError(f"The registration area ({roi}) moved outside the search range.")
     return angle, tx, ty
 
 
@@ -337,9 +481,13 @@ def analyze_image(
     nominal_side = _number(settings, "nominal_side_mm", DEFAULT_SIDE_MM)
     if nominal_side <= 0:
         raise ValueError("The nominal square side must be positive.")
+    side_tolerance = _number(settings, "side_tolerance_mm", DEFAULT_SIDE_TOLERANCE_MM)
+    center_tolerance = _number(settings, "center_tolerance_mm", DEFAULT_CENTER_TOLERANCE_MM)
+    if side_tolerance < 0 or center_tolerance < 0:
+        raise ValueError("Tolerances must not be negative.")
     spacing_xy = (sx, sy)
     reference = _load_reference(config_path or reference_config_path())
-    angle, tx, ty = _register_central(image, spacing_xy, origin, reference)
+    angle, tx, ty = _register(image, spacing_xy, origin, reference)
     ref_origin = reference["origin"]
     ref_center = image_center(
         reference["image"].shape,
@@ -367,8 +515,13 @@ def analyze_image(
         "y": centers["CTR"]["y"] - cy,
     }
     offset["magnitude"] = float(np.hypot(offset["x"], offset["y"]))
+    side_status = {key: _status(abs(value) <= side_tolerance) for key, value in differences.items()}
+    center_status = _status(offset["magnitude"] <= center_tolerance)
+    overall = _status(all(value == "PASS" for value in side_status.values()) and center_status == "PASS")
     return {
         "analysis_type": "JawCalBBMVOpen",
+        "registration_roi": reference["roi"],
+        "registration": {"angle_deg": -angle, "shift_x_mm": tx, "shift_y_mm": ty},
         "spd_mm": spd,
         "sid_mm": sid,
         "nominal_side_mm": nominal_side,
@@ -382,7 +535,53 @@ def analyze_image(
         "center_offset_x_mm": offset["x"],
         "center_offset_y_mm": offset["y"],
         "center_offset_mm": offset,
+        "side_tolerance_mm": side_tolerance,
+        "center_tolerance_mm": center_tolerance,
+        "side_passed": side_status,
+        "center_offset_passed": center_status,
+        "passed": overall,
     }
+
+
+def _status(ok: bool) -> str:
+    return "PASS" if ok else "FAIL"
+
+
+def pass_fail_rows(result: dict) -> list[dict]:
+    """Pass/fail checks for the case page: each side and the center BB offset."""
+    rows = []
+    differences = result.get("side_differences_mm") or {}
+    lengths = result.get("outer_distances_mm") or {}
+    statuses = result.get("side_passed") or {}
+    nominal = result.get("nominal_side_mm", DEFAULT_SIDE_MM)
+    side_tol = result.get("side_tolerance_mm")
+    center_tol = result.get("center_tolerance_mm")
+    if side_tol is None or center_tol is None:
+        return []
+    for key, length in lengths.items():
+        if key not in statuses or key not in differences:
+            continue
+        rows.append(
+            {
+                "field": f"side_{key.replace('-', '_').lower()}",
+                "label": f"Side {key} (mm)",
+                "value": round(float(length), 2),
+                "limit": f"{float(nominal):g} ± {float(side_tol):g}",
+                "passed": statuses[key] == "PASS",
+            }
+        )
+    offset = result.get("center_offset_mm") or {}
+    if "magnitude" in offset and "center_offset_passed" in result:
+        rows.append(
+            {
+                "field": "center_offset",
+                "label": "Center BB offset (mm)",
+                "value": round(float(offset["magnitude"]), 2),
+                "limit": f"≤ {float(center_tol):g}",
+                "passed": result["center_offset_passed"] == "PASS",
+            }
+        )
+    return rows
 
 
 def _dicom_pair(dataset, name: str) -> tuple[float, float] | None:
@@ -460,10 +659,14 @@ def result_lines(result: dict, source: str = "") -> list[str]:
         center = result["centers_mm"][name]
         lines.append(f"  {name}: x {center['x']:.2f}    y {center['y']:.2f}")
     nominal = result["nominal_side_mm"]
-    lines.append(f"Outer BB square, nominal side {nominal:.2f} mm:")
+    side_tol = result.get("side_tolerance_mm")
+    tolerance = f", tolerance ±{side_tol:.2f} mm" if side_tol is not None else ""
+    lines.append(f"Outer BB square, nominal side {nominal:.2f} mm{tolerance}:")
     differences = result["side_differences_mm"]
+    statuses = result.get("side_passed") or {}
     for key, length in result["outer_distances_mm"].items():
-        lines.append(f"  {key}: {length:.2f}    difference {differences[key]:+.2f}")
+        status = f"    {statuses[key]}" if key in statuses else ""
+        lines.append(f"  {key}: {length:.2f}    difference {differences[key]:+.2f}{status}")
     lines.append(f"Diagonals, nominal {result['nominal_diagonal_mm']:.2f} mm:")
     diagonal_differences = result["diagonal_differences_mm"]
     for key, length in result["diagonals_mm"].items():
@@ -476,6 +679,14 @@ def result_lines(result: dict, source: str = "") -> list[str]:
     ctr = result["centers_mm"]["CTR"]
     lines.append(f"Image center (mm): x {center['x']:.2f}    y {center['y']:.2f}")
     lines.append(f"Center BB (mm): x {ctr['x']:.2f}    y {ctr['y']:.2f}")
+    if "center_offset_passed" in result:
+        center_tol = result.get("center_tolerance_mm")
+        lines.append(
+            f"Center BB offset {offset['magnitude']:.2f} mm, tolerance {center_tol:.2f} mm: "
+            f"{result['center_offset_passed']}"
+        )
+    if "passed" in result:
+        lines.append(f"Overall: {result['passed']}")
     return lines
 
 
@@ -575,7 +786,10 @@ def _render_png(image, spacing, result) -> bytes:
     ax.set_xlabel("x (mm)")
     ax.set_ylabel("y (mm)")
     offset = result["center_offset_mm"]
-    ax.set_title(f"Center BB offset   X {offset['x']:+.2f} mm    Y {offset['y']:+.2f} mm")
+    title = f"Center BB offset   X {offset['x']:+.2f} mm    Y {offset['y']:+.2f} mm"
+    if "passed" in result:
+        title += f"    {result['passed']}"
+    ax.set_title(title, color="black" if result.get("passed", "PASS") == "PASS" else "#c00000")
     fig.tight_layout()
     from io import BytesIO
 

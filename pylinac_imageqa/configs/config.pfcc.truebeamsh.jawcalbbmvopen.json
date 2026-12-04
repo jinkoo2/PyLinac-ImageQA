@@ -3,6 +3,8 @@
     "spd_mm": 1000.0,
     "sid_mm": 1500.0,
     "nominal_side_mm": 200.0,
+    "side_tolerance_mm": 2.0,
+    "center_tolerance_mm": 2.0,
     "baseline_case_file": "baseline_case.json"
   },
   "publish_pdf_params": {

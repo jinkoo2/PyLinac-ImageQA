@@ -599,13 +599,14 @@ class CasePage(QWidget):
         for row in rows:
             status = "PASS" if row["passed"] else "FAIL"
             color = _PASS if row["passed"] else _FAIL
+            limit = row["limit"] if "limit" in row else f"minimum {row['minimum']}"
             lines.append(
-                f"{row['label']}: {row['value']}&nbsp;&nbsp;minimum {row['minimum']}"
+                f"{row['label']}: {row['value']}&nbsp;&nbsp;{limit}"
                 f"&nbsp;&nbsp;<span style='color:{color};font-weight:600'>{status}</span>"
             )
         overall = all(row["passed"] for row in rows)
         color = _PASS if overall else _FAIL
-        status = "PASS" if overall else _FAIL
+        status = "PASS" if overall else "FAIL"
         lines.append(f"Overall:&nbsp;&nbsp;<span style='color:{color};font-weight:600'>{status}</span>")
         self.pass_fail.setText("<br>".join(lines))
         self.pass_fail.show()
