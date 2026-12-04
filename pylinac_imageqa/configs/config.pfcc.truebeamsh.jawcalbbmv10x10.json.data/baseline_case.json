@@ -1,0 +1,36 @@
+{
+    "window_settings": {
+        "level": 60475.5,
+        "width": 761.0,
+        "range_min": 60095.0,
+        "range_max": 65535.0
+    },
+    "segmentations": {
+        "REG": {
+            "file": "REG.mha",
+            "color": [
+                255,
+                0,
+                0
+            ],
+            "alpha": 0.8
+        }
+    },
+    "points": [
+        {
+            "name": "CTR",
+            "coordinates": [
+                143.62097972035775,
+                142.8758238646814,
+                0.999999999999929
+            ],
+            "color": [
+                255,
+                0,
+                0
+            ]
+        }
+    ],
+    "lines": [],
+    "rects": []
+}
