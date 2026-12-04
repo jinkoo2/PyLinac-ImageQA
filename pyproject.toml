@@ -26,7 +26,11 @@ pylinac-imageqa = "pylinac_imageqa.cli:main"
 include = ["pylinac_imageqa*"]
 
 [tool.setuptools.package-data]
-pylinac_imageqa = ["configs/*.json"]
+pylinac_imageqa = [
+    "configs/*.json",
+    "configs/*.json.data/baseline_case.json",
+    "configs/*.json.data/baseline_case.json.data/*",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

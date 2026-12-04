@@ -84,6 +84,8 @@ class CasePage(QWidget):
         self.report_btn = QPushButton("View Report")
         self.tags_btn = QPushButton("Dicom Tags")
         self.view_btn = QPushButton("View Image")
+        self.baseline_btn = QPushButton("View Baseline Case")
+        self.baseline_btn.setToolTip("Open the baseline workspace in Image Labeler 2D.")
         self.run_btn.clicked.connect(self.run_requested.emit)
         self.analysis_btn.clicked.connect(self.edit_analysis_settings)
         self.docuforms_btn.clicked.connect(self.docuforms_requested.emit)
@@ -93,9 +95,11 @@ class CasePage(QWidget):
         set_button_icon(self.report_btn, "report")
         set_button_icon(self.tags_btn, "tags")
         set_button_icon(self.view_btn, "view")
+        set_button_icon(self.baseline_btn, "view")
         self.report_btn.clicked.connect(self.view_report)
         self.tags_btn.clicked.connect(self.show_dicom_tags)
         self.view_btn.clicked.connect(self.view_image)
+        self.baseline_btn.clicked.connect(self.view_baseline_case)
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         buttons.addWidget(self.run_btn)
@@ -104,6 +108,7 @@ class CasePage(QWidget):
         buttons.addWidget(self.report_btn)
         buttons.addWidget(self.tags_btn)
         buttons.addWidget(self.view_btn)
+        buttons.addWidget(self.baseline_btn)
         buttons.addStretch(1)
 
         self.progress = QProgressBar()
@@ -253,6 +258,7 @@ class CasePage(QWidget):
         self.run_btn.setEnabled(ready)
         self.docuforms_btn.setEnabled(ready)
         self.view_btn.setEnabled(ready)
+        self.baseline_btn.setEnabled(ready)
         self.phantom_combo.setEnabled(ready)
         known = bool(self.case.site and self.case.device and self.selected_phantom())
         self.analysis_btn.setEnabled(ready and known)
@@ -309,6 +315,7 @@ class CasePage(QWidget):
 
     def _on_phantom_changed(self, _index: int) -> None:
         self.case.phantom = self.selected_phantom()
+        self.baseline_btn.setVisible(self._baseline_configured())
         self._sync_buttons()
 
     def reload(self) -> None:
@@ -331,6 +338,7 @@ class CasePage(QWidget):
             )
         self._fill_phantoms()
         self.view_btn.setVisible(True)
+        self.baseline_btn.setVisible(self._baseline_configured())
         kind = "3D" if int(case.dim) == 3 else "2D"
         details = [
             TechniqueItem("Kind", kind),
@@ -562,20 +570,24 @@ class CasePage(QWidget):
         self.result.setVisible(bool(text))
         self._show_pass_fail()
 
-    def _show_pass_fail(self) -> None:
-        self.pass_fail.hide()
-        self.pass_fail.clear()
+    def _read_result(self) -> dict | None:
         folder = self.case.folder
         if folder is None:
-            return
+            return None
         path = folder / "result.json"
         if not path.is_file():
-            return
+            return None
         try:
             result = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            return
-        if not isinstance(result, dict):
+            return None
+        return result if isinstance(result, dict) else None
+
+    def _show_pass_fail(self) -> None:
+        self.pass_fail.hide()
+        self.pass_fail.clear()
+        result = self._read_result()
+        if result is None:
             return
         config = load_phantom_config(self.case)
         if not isinstance(config.get("pass_fail"), dict) and isinstance(result.get("config"), dict):
@@ -609,6 +621,43 @@ class CasePage(QWidget):
             note = f"First image of {file_count}."
         show_dicom_tags(path, self, note)
 
+    def _baseline_workspace(self) -> Path | None:
+        phantom = self.selected_phantom() or self.case.phantom
+        if not (self.case.site and self.case.device and phantom):
+            return None
+        from .analysis import phantom_config_file
+        from .phantoms.jawcalbbmvopen import reference_workspace_path
+
+        config = phantom_config_file(self.case.site, self.case.device, phantom)
+        if not config.is_file():
+            return None
+        try:
+            return reference_workspace_path(config)
+        except (OSError, ValueError, json.JSONDecodeError):
+            return None
+
+    def _baseline_configured(self) -> bool:
+        return self._baseline_workspace() is not None
+
+    def view_baseline_case(self) -> None:
+        path = self._baseline_workspace()
+        if path is None or not path.is_file():
+            QMessageBox.information(
+                self,
+                "View Baseline Case",
+                "This phantom config has no baseline case workspace.",
+            )
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            from .viewer_2d import launch_workspace
+
+            launch_workspace(self.settings, path)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            QMessageBox.critical(self, "View Baseline Case", str(exc))
+        finally:
+            QApplication.restoreOverrideCursor()
+
     def view_image(self) -> None:
         files = self._dicom_files()
         if not files:
@@ -616,8 +665,25 @@ class CasePage(QWidget):
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            launch = launch_viewer_3d if int(self.case.dim) == 3 else launch_viewer_2d
-            launch(self.settings, files, self.case.folder)
+            if int(self.case.dim) == 3:
+                launch_viewer_3d(self.settings, files, self.case.folder)
+                return
+            result = self._read_result()
+            centers = result.get("centers_mm") if isinstance(result, dict) else None
+            if (
+                isinstance(result, dict)
+                and result.get("analysis_type") == "JawCalBBMVOpen"
+                and isinstance(centers, dict)
+                and self.case.folder is not None
+            ):
+                path = self._first_dicom()
+                if path is None:
+                    raise FileNotFoundError("No DICOM file is available for this case.")
+                from .phantoms.jawcalbbmvopen import open_result_in_labeler
+
+                open_result_in_labeler(self.settings, path, result, self.case.folder)
+                return
+            launch_viewer_2d(self.settings, files, self.case.folder)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             QMessageBox.critical(self, "View Image", str(exc))
         finally:

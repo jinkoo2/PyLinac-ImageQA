@@ -267,6 +267,10 @@ def default_phantom_config(phantom: str) -> dict | None:
             },
             "publish_pdf_params": _pdf_params(),
         }
+    if key == "jawcalbbmvopen":
+        from .phantoms.jawcalbbmvopen import default_config
+
+        return default_config()
     return None
 
 

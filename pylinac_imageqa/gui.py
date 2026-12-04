@@ -675,6 +675,9 @@ class MainWindow(QMainWindow):
             "Type in Filter to keep cases whose folder, machine, phantom, status, or date contains that text. "
             "Select one or more, then Open or Delete. Ctrl+click or Shift+click selects several.\n\n"
             "View Image opens Image Labeler 3D for a 3D case and Image Labeler 2D for a 2D case. "
+            "After a Jaw Calibration analysis, View Image also draws the detected points. "
+            "View Baseline Case opens the baseline workspace named by baseline_case_file "
+            "in that config's data folder. "
             "The paths are ImageLabeler3D and ImageLabeler2D in settings.json.\n\n"
             "A 3D image uses CatPhan when that is the only 3D phantom. "
             "A 2D image uses the series description when it names the phantom; otherwise choose one on the case.",

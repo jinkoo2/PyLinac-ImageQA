@@ -7,9 +7,13 @@ import os
 import subprocess
 from pathlib import Path
 
+import numpy as np
+
 PROJECT_NAME = "vtk_image_labeler_2d.project.json"
 PROJECT_KIND = "vtk_image_labeler_2d_project"
 VIEWER_DIR = "_viewer"
+RESULT_DIR = "_result_view"
+RESULT_NAME = "result_image.json"
 
 
 def viewer_executable(settings: dict) -> str:
@@ -29,6 +33,74 @@ def launch_viewer(settings: dict, files: list[str], folder: Path | None = None) 
         raise FileNotFoundError("No DICOM file is available for this case.")
     project = prepare_project(paths, folder)
     return subprocess.Popen([str(exe), "--project", str(project)])
+
+
+def launch_workspace(settings: dict, workspace: Path) -> subprocess.Popen:
+    """Open a saved labeler workspace, including its rectangles and points."""
+    exe = Path(viewer_executable(settings))
+    if not exe.is_file():
+        raise FileNotFoundError(
+            "Image Labeler 2D was not found.\n"
+            "Set ImageLabeler2D in settings.json to ImageLabeler2D.exe."
+        )
+    path = Path(workspace)
+    if not path.is_file():
+        raise FileNotFoundError(f"Result workspace was not found.\n{path}")
+    return subprocess.Popen([str(exe), "--project", str(path)])
+
+
+def prepare_result_workspace(image, spacing, points, rects, folder: Path, window: dict | None = None) -> Path:
+    """Write a workspace the labeler opens with the image, rectangles, and points.
+
+    The file is a saved workspace, not a project that only names a DICOM. A project
+    loads the picture and skips the rectangles and points.
+    """
+    dest = Path(folder) / RESULT_DIR
+    data_dir = dest / f"{RESULT_NAME}.data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    _write_meta_image(image, spacing, data_dir / "input_image.mhd")
+    payload = {
+        "window_settings": dict(window or {"level": 0.0, "width": 1.0, "range_min": 0.0, "range_max": 1.0}),
+        "segmentations": {},
+        "points": list(points),
+        "lines": [],
+        "rects": list(rects),
+    }
+    project = dest / RESULT_NAME
+    project.write_text(json.dumps(payload, indent=4) + "\n", encoding="utf-8")
+    return project
+
+
+def _write_meta_image(image, spacing, path: Path) -> None:
+    """Uncompressed MetaImage. Origin is the first pixel, matching the BB coordinates."""
+    values = np.asarray(image, dtype=np.float64)
+    if values.ndim != 2:
+        raise ValueError(f"Expected one 2D image, got shape {values.shape}.")
+    height, width = values.shape
+    sx = float(spacing[0])
+    sy = float(spacing[1])
+    raw_name = "input_image.raw"
+    raw = np.ascontiguousarray(values, dtype="<f4")
+    (path.parent / raw_name).write_bytes(raw.tobytes())
+    header = "\n".join(
+        [
+            "ObjectType = Image",
+            "NDims = 3",
+            "BinaryData = True",
+            "BinaryDataByteOrderMSB = False",
+            "CompressedData = False",
+            "TransformMatrix = 1 0 0 0 1 0 0 0 1",
+            "Offset = 0 0 0",
+            "CenterOfRotation = 0 0 0",
+            "AnatomicalOrientation = RAI",
+            f"ElementSpacing = {sx:.16g} {sy:.16g} 1",
+            f"DimSize = {width} {height} 1",
+            "ElementType = MET_FLOAT",
+            f"ElementDataFile = {raw_name}",
+            "",
+        ]
+    )
+    path.write_text(header, encoding="utf-8")
 
 
 def prepare_project(files: list[str], folder: Path | None = None) -> Path:

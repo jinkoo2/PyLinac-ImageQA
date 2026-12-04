@@ -1,0 +1,16 @@
+{
+  "analysis_params": {
+    "spd_mm": 1000.0,
+    "sid_mm": 1500.0,
+    "nominal_side_mm": 200.0,
+    "baseline_case_file": "baseline_case.json"
+  },
+  "publish_pdf_params": {
+    "filename": "result.pdf",
+    "notes": "",
+    "open_file": false,
+    "metadata": {},
+    "logo": "logo.jpg",
+    "results_font_size": 9
+  }
+}
