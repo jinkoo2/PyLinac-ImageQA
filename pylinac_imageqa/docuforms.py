@@ -62,6 +62,19 @@ def form_id(site: str, device: str, phantom: str) -> str:
     return f"pylinac_imageqa_{piece(site)}_{piece(device)}_{piece(phantom)}"
 
 
+# Form titles that describe the test, keyed by lower-case phantom name.
+_PHANTOM_TITLES = {
+    "jawcalbbmvopen": "MV Image Geometry Check (JawCalBBMVOpen)",
+}
+
+
+def form_title(case: ImageCase) -> str:
+    """"ImageQA {site} {device} {phantom}", with a descriptive name for some phantoms."""
+    phantom = str(case.phantom or "").strip()
+    name = _PHANTOM_TITLES.get(phantom.lower(), phantom)
+    return f"ImageQA {case.site} {case.device_name or case.device} {name}"
+
+
 def pylinac_version() -> str:
     return str(getattr(pylinac, "__version__", "") or "")
 
@@ -1293,7 +1306,7 @@ def submit_case(case: ImageCase, settings: dict) -> dict:
     if not isinstance(result, dict):
         raise RuntimeError("result.json is not a result object.")
     identifier = form_id(case.site, case.device, case.phantom)
-    title = f"ImageQA {case.site} {case.device_name or case.device} {case.phantom}"
+    title = form_title(case)
     values = submission_values(case, result)
     root = api_root(str(settings.get("DocuFormsUrl") or DEFAULT_DOCUFORMS_URL))
     images = analysis_images(folder)

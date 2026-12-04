@@ -6,6 +6,7 @@ from pylinac_imageqa.docuforms import (
     analysis_images,
     form_html,
     form_id,
+    form_title,
     overall_result,
     submission_values,
     submit_case,
@@ -550,3 +551,9 @@ def test_jawcal_form_uses_sections_with_one_input_per_field():
     ids = re.findall(r'<input[^>]*\bid="([^"]+)"', html)
     assert [key for key, count in Counter(ids).items() if count > 1] == []
     assert sorted(ids) == sorted(values)
+
+
+def test_jawcal_form_title_describes_the_test():
+    case = _case(phantom="JawCalBBMVOpen")
+    assert form_title(case) == "ImageQA PFCC TrueBeamSH MV Image Geometry Check (JawCalBBMVOpen)"
+    assert form_title(_case(phantom="LeedsTOR")) == "ImageQA PFCC TrueBeamSH LeedsTOR"
