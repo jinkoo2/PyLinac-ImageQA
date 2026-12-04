@@ -190,6 +190,25 @@ def _is_fc2(result: dict | None) -> bool:
     return "field_size_x_mm" in result and "field_bb_offset_x_mm" in result
 
 
+def _is_jawcal(result: dict | None) -> bool:
+    """Jaw calibration BBs on an MV open field (custom ImageQA analysis)."""
+    if not isinstance(result, dict):
+        return False
+    return str(result.get("analysis_type") or "").strip().lower() == "jawcalbbmvopen"
+
+
+_JAWCAL_BBS = ("TL", "TR", "BL", "BR", "CTR")
+_JAWCAL_BB_LABELS = {
+    "TL": "Top-left",
+    "TR": "Top-right",
+    "BL": "Bottom-left",
+    "BR": "Bottom-right",
+    "CTR": "Center",
+}
+_JAWCAL_SIDES = ("TL-TR", "TR-BR", "BR-BL", "BL-TL")
+_JAWCAL_DIAGONALS = ("TL-BR", "TR-BL")
+
+
 def _ordered(mapping: dict, preferred: tuple[str, ...]) -> list[tuple[str, dict]]:
     rows = []
     seen = set()
@@ -368,6 +387,71 @@ def fc2_values(result: dict) -> dict:
     return values
 
 
+def _jawcal_stem(prefix: str, key: str) -> str:
+    return f"{prefix}_{_field_name(key.replace('-', '_'))}"
+
+
+def jawcal_values(result: dict) -> dict:
+    """Jaw calibration BB results, rounded, named like the CatPhan rows
+    (value, ``_expected``, ``_difference``, ``_passed``)."""
+    values: dict = {}
+    _put(values, "overall_passed", _pass_text(result.get("passed")))
+    _put(values, "spd_mm", _round(result.get("spd_mm"), 1))
+    _put(values, "sid_mm", _round(result.get("sid_mm"), 1))
+    _put(values, "registration_roi", str(result.get("registration_roi") or "").strip())
+    registration = result.get("registration") if isinstance(result.get("registration"), dict) else {}
+    _put(values, "registration_angle_deg", _round(registration.get("angle_deg"), 3))
+    _put(values, "registration_shift_x_mm", _round(registration.get("shift_x_mm"), 2))
+    _put(values, "registration_shift_y_mm", _round(registration.get("shift_y_mm"), 2))
+
+    centers = result.get("centers_mm") if isinstance(result.get("centers_mm"), dict) else {}
+    for name in _JAWCAL_BBS:
+        point = centers.get(name)
+        if isinstance(point, dict):
+            _put(values, f"bb_{name.lower()}_x", _round(point.get("x"), 2))
+            _put(values, f"bb_{name.lower()}_y", _round(point.get("y"), 2))
+
+    nominal = _round(result.get("nominal_side_mm"), 2)
+    _put(values, "side_tolerance", _round(result.get("side_tolerance_mm"), 2))
+    lengths = result.get("outer_distances_mm") if isinstance(result.get("outer_distances_mm"), dict) else {}
+    differences = result.get("side_differences_mm") if isinstance(result.get("side_differences_mm"), dict) else {}
+    statuses = result.get("side_passed") if isinstance(result.get("side_passed"), dict) else {}
+    for key in _JAWCAL_SIDES:
+        stem = _jawcal_stem("side", key)
+        measured = _round(lengths.get(key), 2)
+        if measured is None:
+            continue
+        values[stem] = measured
+        _put(values, f"{stem}_expected", nominal)
+        _put(values, f"{stem}_difference", _round(differences.get(key), 2))
+        _put(values, f"{stem}_passed", _pass_text(statuses.get(key)))
+
+    diagonal_nominal = _round(result.get("nominal_diagonal_mm"), 2)
+    diagonals = result.get("diagonals_mm") if isinstance(result.get("diagonals_mm"), dict) else {}
+    diagonal_differences = (
+        result.get("diagonal_differences_mm") if isinstance(result.get("diagonal_differences_mm"), dict) else {}
+    )
+    for key in _JAWCAL_DIAGONALS:
+        stem = _jawcal_stem("diagonal", key)
+        measured = _round(diagonals.get(key), 2)
+        if measured is None:
+            continue
+        values[stem] = measured
+        _put(values, f"{stem}_expected", diagonal_nominal)
+        _put(values, f"{stem}_difference", _round(diagonal_differences.get(key), 2))
+
+    hub = result.get("image_center_mm") if isinstance(result.get("image_center_mm"), dict) else {}
+    _put(values, "image_center_x", _round(hub.get("x"), 2))
+    _put(values, "image_center_y", _round(hub.get("y"), 2))
+    offset = result.get("center_offset_mm") if isinstance(result.get("center_offset_mm"), dict) else {}
+    _put(values, "center_offset_x", _round(offset.get("x"), 2))
+    _put(values, "center_offset_y", _round(offset.get("y"), 2))
+    _put(values, "center_offset", _round(offset.get("magnitude"), 2))
+    _put(values, "center_offset_tolerance", _round(result.get("center_tolerance_mm"), 2))
+    _put(values, "center_offset_passed", _pass_text(result.get("center_offset_passed")))
+    return values
+
+
 def submission_values(case: ImageCase, result: dict) -> dict:
     values = {
         "performed_at": _performed_at(case),
@@ -386,6 +470,8 @@ def submission_values(case: ImageCase, result: dict) -> dict:
             extra[f"{row['field']}_passed"] = "PASS" if row["passed"] else "FAIL"
     elif _is_fc2(result):
         extra = fc2_values(result)
+    elif _is_jawcal(result):
+        extra = jawcal_values(result)
     else:
         extra = dict(flatten_result(result))
     for key, item in extra.items():
@@ -943,11 +1029,127 @@ def fc2_form_html(title: str, values: dict, result: dict) -> str:
     return _close_form(parts)
 
 
+def _xy_row(label: str, stem: str, values: dict) -> str:
+    """One point: X and Y on one input row."""
+    if f"{stem}_x" not in values:
+        return ""
+    parts = [
+        '<div class="mb-3"><div class="input-group mb-1">',
+        f'<span class="input-group-text">{_esc(label)}</span>',
+        '<span class="input-group-text">X</span>',
+        _input(f"{stem}_x", "number"),
+    ]
+    if f"{stem}_y" in values:
+        parts.append('<span class="input-group-text">Y</span>')
+        parts.append(_input(f"{stem}_y", "number"))
+    parts.append("</div></div>")
+    return "".join(parts)
+
+
+def _tolerance_row(label: str, field_id: str, values: dict) -> str:
+    """A measurement with its tolerance and pass/fail."""
+    if field_id not in values:
+        return ""
+    parts = [
+        '<div class="mb-3"><div class="input-group mb-1">',
+        f'<span class="input-group-text">{_esc(label)}</span>',
+        _input(field_id, "number"),
+    ]
+    if f"{field_id}_tolerance" in values:
+        parts.append('<span class="input-group-text">Tolerance</span>')
+        parts.append(_input(f"{field_id}_tolerance", "number"))
+    if f"{field_id}_passed" in values:
+        parts.append(_input(f"{field_id}_passed", "text", readonly=True, pass_fail=True))
+    parts.append("</div></div>")
+    return "".join(parts)
+
+
+def jawcal_form_html(title: str, values: dict, result: dict) -> str:
+    """Jaw calibration layout in the CatPhan / Las Vegas / Leeds style: cards of
+    value / expected / difference / pass rows."""
+    parts = ["<body>", '<div class="container-fluid">', f'<h2 class="mb-4">{_esc(title)}</h2>']
+    case_fields = [
+        ("performed_at", "Performed At", "datetime-local", "col-md-6"),
+        ("performed_by", "Performed By", "text", "col-md-6"),
+        ("site", "Site", "text", "col-md-4"),
+        ("device", "Device", "text", "col-md-4"),
+        ("phantom", "Phantom", "text", "col-md-4"),
+        ("pylinac_version", "Pylinac version", "text", "col-md-4"),
+    ]
+    case = "".join(
+        _labeled(field_id, label, kind, col)
+        for field_id, label, kind, col in case_fields
+        if _present(values, field_id)
+    )
+    if case:
+        parts.append(_card("Case Information", f'<div class="row g-3">{case}</div>', primary=True))
+    technique = _technique_section(values)
+    if technique:
+        parts.append(technique)
+
+    if _present(values, "overall_passed"):
+        parts.append(_card("Summary", _value_row("Overall", "overall_passed", "text")))
+
+    setup = "".join(
+        _value_row(label, field_id, kind, grow=kind == "text")
+        for label, field_id, kind in (
+            ("Source to phantom (mm)", "spd_mm", "number"),
+            ("Source to imager (mm)", "sid_mm", "number"),
+            ("Registration ROI", "registration_roi", "text"),
+            ("Rotation (deg)", "registration_angle_deg", "number"),
+            ("Shift X (mm)", "registration_shift_x_mm", "number"),
+            ("Shift Y (mm)", "registration_shift_y_mm", "number"),
+        )
+        if _present(values, field_id)
+    )
+    if setup:
+        parts.append(_card("Setup and Registration", setup))
+
+    bbs = "".join(
+        _xy_row(f"{name} ({_JAWCAL_BB_LABELS[name]})", f"bb_{name.lower()}", values)
+        for name in _JAWCAL_BBS
+    )
+    if bbs:
+        parts.append(_card("BB Centers (mm)", bbs))
+
+    sides = ""
+    if _present(values, "side_tolerance"):
+        sides += _value_row("Tolerance (\u00b1 mm)", "side_tolerance")
+    sides += "".join(_measure_row(key, _jawcal_stem("side", key), values) for key in _JAWCAL_SIDES)
+    if sides:
+        sides += _note("A side passes when |measured - expected| is within the tolerance.")
+        parts.append(_card("Outer BB Square Sides (mm)", sides))
+
+    diagonals = "".join(
+        _measure_row(key, _jawcal_stem("diagonal", key), values) for key in _JAWCAL_DIAGONALS
+    )
+    if diagonals:
+        diagonals += _note("For information only; diagonals are not part of pass/fail.")
+        parts.append(_card("Diagonals (mm)", diagonals))
+
+    offset = _xy_row("Image center", "image_center", values)
+    offset += _xy_row("Offset (center BB - image center)", "center_offset", values)
+    offset += _tolerance_row("Offset distance", "center_offset", values)
+    if offset:
+        offset += _note("Passes when the offset distance is at most the tolerance.")
+        parts.append(_card("Center BB Offset (mm)", offset))
+
+    report = _report_section(values)
+    if report:
+        parts.append(report)
+    images = _image_section(values)
+    if images:
+        parts.append(images)
+    return _close_form(parts)
+
+
 def form_html(title: str, values: dict, result: dict | None = None) -> str:
     if _is_catphan(result):
         return catphan_form_html(title, values, result)
     if _is_fc2(result):
         return fc2_form_html(title, values, result)
+    if _is_jawcal(result):
+        return jawcal_form_html(title, values, result)
     if _is_planar(result):
         return planar_form_html(title, values, result)
 

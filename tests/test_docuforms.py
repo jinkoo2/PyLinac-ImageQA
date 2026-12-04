@@ -468,3 +468,85 @@ def test_submit_uploads_analysis_images(tmp_path: Path, monkeypatch):
     assert 'data-file-type="image"' in updated["html"]
     assert 'id="image_analyzed_img"' in updated["html"]
     assert "data-download-link" not in updated["html"].split("Images", 1)[-1]
+
+
+def _jawcal_result(passed: bool = True) -> dict:
+    status = "PASS" if passed else "FAIL"
+    return {
+        "analysis_type": "JawCalBBMVOpen",
+        "registration_roi": "REG segmentation",
+        "registration": {"angle_deg": 0.2513, "shift_x_mm": -0.0451, "shift_y_mm": -0.0512},
+        "spd_mm": 1000.0,
+        "sid_mm": 1500.0,
+        "nominal_side_mm": 200.0,
+        "nominal_diagonal_mm": 282.8427,
+        "image_center_mm": {"x": 143.1366, "y": 143.1366},
+        "centers_mm": {
+            "TL": {"x": 42.6683, "y": 242.9531},
+            "TR": {"x": 243.5686, "y": 243.3715},
+            "BL": {"x": 43.2118, "y": 42.9096},
+            "BR": {"x": 243.8497, "y": 43.6595},
+            "CTR": {"x": 143.4270, "y": 143.3287},
+        },
+        "outer_distances_mm": {"TL-TR": 200.9008, "TR-BR": 199.7121, "BR-BL": 200.6393, "BL-TL": 202.5},
+        "side_differences_mm": {"TL-TR": 0.9008, "TR-BR": -0.2879, "BR-BL": 0.6393, "BL-TL": 2.5},
+        "diagonals_mm": {"TL-BR": 283.1817, "TR-BL": 283.4216},
+        "diagonal_differences_mm": {"TL-BR": 0.3390, "TR-BL": 0.5789},
+        "center_offset_x_mm": 0.2904,
+        "center_offset_y_mm": 0.1920,
+        "center_offset_mm": {"x": 0.2904, "y": 0.1920, "magnitude": 0.3481},
+        "side_tolerance_mm": 2.0,
+        "center_tolerance_mm": 2.0,
+        "side_passed": {"TL-TR": "PASS", "TR-BR": "PASS", "BR-BL": "PASS", "BL-TL": "FAIL"},
+        "center_offset_passed": "PASS",
+        "passed": status,
+        "device_id": "PFCC|TruebeamSH",
+        "config": {"analysis_params": {"side_tolerance_mm": 2.0}},
+    }
+
+
+def test_jawcal_values_are_rounded_and_named_like_the_catphan_rows():
+    values = submission_values(_case(phantom="JawCalBBMVOpen"), _jawcal_result(passed=False))
+    assert values["overall_passed"] == "FAIL"
+    assert values["bb_tl_x"] == 42.67
+    assert values["bb_ctr_y"] == 143.33
+    assert values["side_tl_tr"] == 200.9
+    assert values["side_tl_tr_expected"] == 200.0
+    assert values["side_tl_tr_difference"] == 0.9
+    assert values["side_tl_tr_passed"] == "PASS"
+    assert values["side_bl_tl_passed"] == "FAIL"
+    assert values["side_tolerance"] == 2.0
+    assert values["diagonal_tl_br"] == 283.18
+    assert values["diagonal_tl_br_expected"] == 282.84
+    assert "diagonal_tl_br_passed" not in values
+    assert values["center_offset"] == 0.35
+    assert values["center_offset_tolerance"] == 2.0
+    assert values["center_offset_passed"] == "PASS"
+    assert values["registration_angle_deg"] == 0.251
+    assert "device_id" not in values
+    assert not any(key.startswith("config") for key in values)
+    assert overall_result(values) == "FAIL"
+
+
+def test_jawcal_form_uses_sections_with_one_input_per_field():
+    import re
+    from collections import Counter
+
+    result = _jawcal_result()
+    values = submission_values(_case(phantom="JawCalBBMVOpen"), result)
+    html = form_html("ImageQA", values, result)
+    for heading in (
+        "Case Information",
+        "Summary",
+        "Setup and Registration",
+        "BB Centers (mm)",
+        "Outer BB Square Sides (mm)",
+        "Diagonals (mm)",
+        "Center BB Offset (mm)",
+    ):
+        assert heading in html
+    assert "input-group" in html
+    assert "colorImageQaPassFail" in html
+    ids = re.findall(r'<input[^>]*\bid="([^"]+)"', html)
+    assert [key for key, count in Counter(ids).items() if count > 1] == []
+    assert sorted(ids) == sorted(values)
