@@ -657,7 +657,7 @@ def result_lines(result: dict, source: str = "") -> list[str]:
     lines.append("BB centers (mm):")
     for name in BB_NAMES:
         center = result["centers_mm"][name]
-        lines.append(f"  {name}: x {center['x']:.2f}    y {center['y']:.2f}")
+        lines.append(f"  {name}: ({center['x']:.2f}, {center['y']:.2f})")
     nominal = result["nominal_side_mm"]
     side_tol = result.get("side_tolerance_mm")
     tolerance = f", tolerance ±{side_tol:.2f} mm" if side_tol is not None else ""
@@ -677,8 +677,8 @@ def result_lines(result: dict, source: str = "") -> list[str]:
     lines.append(f"  Y: {offset['y']:+.2f} mm")
     center = result["image_center_mm"]
     ctr = result["centers_mm"]["CTR"]
-    lines.append(f"Image center (mm): x {center['x']:.2f}    y {center['y']:.2f}")
-    lines.append(f"Center BB (mm): x {ctr['x']:.2f}    y {ctr['y']:.2f}")
+    lines.append(f"Image center (mm): ({center['x']:.2f}, {center['y']:.2f})")
+    lines.append(f"Center BB (mm): ({ctr['x']:.2f}, {ctr['y']:.2f})")
     if "center_offset_passed" in result:
         center_tol = result.get("center_tolerance_mm")
         lines.append(
