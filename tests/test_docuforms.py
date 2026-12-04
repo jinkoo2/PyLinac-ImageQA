@@ -557,3 +557,48 @@ def test_jawcal_form_title_describes_the_test():
     case = _case(phantom="JawCalBBMVOpen")
     assert form_title(case) == "ImageQA PFCC TrueBeamSH MV Image Geometry Check (JawCalBBMVOpen)"
     assert form_title(_case(phantom="LeedsTOR")) == "ImageQA PFCC TrueBeamSH LeedsTOR"
+
+
+def test_jawcal_10x10_form_title_values_and_layout():
+    import re
+    from collections import Counter
+
+    result = {
+        "analysis_type": "JawCalBBMV10x10",
+        "registration_roi": "REG segmentation",
+        "registration": {"angle_deg": -0.3512, "shift_x_mm": -0.081, "shift_y_mm": 0.094},
+        "spd_mm": 1000.0,
+        "sid_mm": 1500.0,
+        "edge_level": 0.5,
+        "field_size_nominal_mm": 100.0,
+        "jaw_nominal_mm": 50.0,
+        "centers_mm": {"CTR": {"x": 143.5412, "y": 142.9634}},
+        "jaw_distances_mm": {"X1": 49.9531, "X2": 49.5612, "Y1": 49.1413, "Y2": 52.3},
+        "jaw_differences_mm": {"X1": -0.0469, "X2": -0.4388, "Y1": -0.8587, "Y2": 2.3},
+        "jaw_passed": {"X1": "PASS", "X2": "PASS", "Y1": "PASS", "Y2": "FAIL"},
+        "jaw_tolerance_mm": 2.0,
+        "field_size_mm": {"x": 99.5143, "y": 101.4413},
+        "field_center_from_ctr_mm": {"x": -0.1941, "y": 1.5791},
+        "image_center_mm": {"x": 143.1366, "y": 143.1366},
+        "center_offset_mm": {"x": 0.4046, "y": -0.1732, "magnitude": 0.4401},
+        "center_tolerance_mm": 2.0,
+        "center_offset_passed": "PASS",
+        "passed": "FAIL",
+        "config": {"analysis_params": {}},
+    }
+    case = _case(phantom="JawCalBBMV10x10")
+    assert form_title(case) == "ImageQA PFCC TrueBeamSH Light/Radiation Field Congruence (JawCalBBMV10x10)"
+    values = submission_values(case, result)
+    assert values["jaw_x1"] == 49.95
+    assert values["jaw_x1_expected"] == 50.0
+    assert values["jaw_y2_passed"] == "FAIL"
+    assert values["field_size_y_difference"] == 1.44
+    assert values["edge_level_percent"] == 50.0
+    assert values["center_offset"] == 0.44
+    assert overall_result(values) == "FAIL"
+    html = form_html(form_title(case), values, result)
+    for heading in ("Summary", "Radiation Field Edges from CTR (mm)", "Radiation Field Size (mm)", "Center BB Offset (mm)"):
+        assert heading in html
+    ids = re.findall(r'<input[^>]*\bid="([^"]+)"', html)
+    assert [key for key, count in Counter(ids).items() if count > 1] == []
+    assert sorted(ids) == sorted(values)

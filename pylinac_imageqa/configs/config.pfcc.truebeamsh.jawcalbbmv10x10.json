@@ -1,0 +1,25 @@
+{
+  "analysis_params": {
+    "spd_mm": 1000.0,
+    "sid_mm": 1500.0,
+    "field_size_mm": 100.0,
+    "jaw_tolerance_mm": 2.0,
+    "center_tolerance_mm": 2.0,
+    "edge_level": 0.5,
+    "jaw_sides": {
+      "X1": "-x",
+      "X2": "+x",
+      "Y1": "+y",
+      "Y2": "-y"
+    },
+    "baseline_case_file": "baseline_case.json"
+  },
+  "publish_pdf_params": {
+    "filename": "result.pdf",
+    "notes": "",
+    "open_file": false,
+    "metadata": {},
+    "logo": "logo.jpg",
+    "results_font_size": 9
+  }
+}

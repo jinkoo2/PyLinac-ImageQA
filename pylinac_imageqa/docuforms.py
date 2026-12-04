@@ -65,6 +65,7 @@ def form_id(site: str, device: str, phantom: str) -> str:
 # Form titles that describe the test, keyed by lower-case phantom name.
 _PHANTOM_TITLES = {
     "jawcalbbmvopen": "MV Image Geometry Check (JawCalBBMVOpen)",
+    "jawcalbbmv10x10": "Light/Radiation Field Congruence (JawCalBBMV10x10)",
 }
 
 
@@ -210,6 +211,14 @@ def _is_jawcal(result: dict | None) -> bool:
     return str(result.get("analysis_type") or "").strip().lower() == "jawcalbbmvopen"
 
 
+def _is_jawcal_10x10(result: dict | None) -> bool:
+    """Light / radiation field congruence on the jaw calibration phantom, 10x10 field."""
+    if not isinstance(result, dict):
+        return False
+    return str(result.get("analysis_type") or "").strip().lower() == "jawcalbbmv10x10"
+
+
+_JAWS = ("X1", "X2", "Y1", "Y2")
 _JAWCAL_BBS = ("TL", "TR", "BL", "BR", "CTR")
 _JAWCAL_BB_LABELS = {
     "TL": "Top-left",
@@ -465,6 +474,67 @@ def jawcal_values(result: dict) -> dict:
     return values
 
 
+def jawcal_10x10_values(result: dict) -> dict:
+    """Field congruence results, rounded, named like the CatPhan rows."""
+    values: dict = {}
+    _put(values, "overall_passed", _pass_text(result.get("passed")))
+    _put(values, "spd_mm", _round(result.get("spd_mm"), 1))
+    _put(values, "sid_mm", _round(result.get("sid_mm"), 1))
+    _put(values, "registration_roi", str(result.get("registration_roi") or "").strip())
+    registration = result.get("registration") if isinstance(result.get("registration"), dict) else {}
+    _put(values, "registration_angle_deg", _round(registration.get("angle_deg"), 3))
+    _put(values, "registration_shift_x_mm", _round(registration.get("shift_x_mm"), 2))
+    _put(values, "registration_shift_y_mm", _round(registration.get("shift_y_mm"), 2))
+    level = _round(result.get("edge_level"), 3)
+    if level is not None:
+        values["edge_level_percent"] = _round(level * 100, 1)
+
+    centers = result.get("centers_mm") if isinstance(result.get("centers_mm"), dict) else {}
+    ctr = centers.get("CTR") if isinstance(centers.get("CTR"), dict) else {}
+    _put(values, "bb_ctr_x", _round(ctr.get("x"), 2))
+    _put(values, "bb_ctr_y", _round(ctr.get("y"), 2))
+
+    nominal = _round(result.get("jaw_nominal_mm"), 2)
+    _put(values, "jaw_tolerance", _round(result.get("jaw_tolerance_mm"), 2))
+    distances = result.get("jaw_distances_mm") if isinstance(result.get("jaw_distances_mm"), dict) else {}
+    differences = result.get("jaw_differences_mm") if isinstance(result.get("jaw_differences_mm"), dict) else {}
+    statuses = result.get("jaw_passed") if isinstance(result.get("jaw_passed"), dict) else {}
+    for jaw in _JAWS:
+        measured = _round(distances.get(jaw), 2)
+        if measured is None:
+            continue
+        stem = f"jaw_{jaw.lower()}"
+        values[stem] = measured
+        _put(values, f"{stem}_expected", nominal)
+        _put(values, f"{stem}_difference", _round(differences.get(jaw), 2))
+        _put(values, f"{stem}_passed", _pass_text(statuses.get(jaw)))
+
+    size = result.get("field_size_mm") if isinstance(result.get("field_size_mm"), dict) else {}
+    field_nominal = _round(result.get("field_size_nominal_mm"), 2)
+    for axis in ("x", "y"):
+        measured = _round(size.get(axis), 2)
+        if measured is None:
+            continue
+        values[f"field_size_{axis}"] = measured
+        _put(values, f"field_size_{axis}_expected", field_nominal)
+        if field_nominal is not None:
+            values[f"field_size_{axis}_difference"] = round(measured - field_nominal, 2)
+    shift = result.get("field_center_from_ctr_mm") if isinstance(result.get("field_center_from_ctr_mm"), dict) else {}
+    _put(values, "field_center_from_ctr_x", _round(shift.get("x"), 2))
+    _put(values, "field_center_from_ctr_y", _round(shift.get("y"), 2))
+
+    hub = result.get("image_center_mm") if isinstance(result.get("image_center_mm"), dict) else {}
+    _put(values, "image_center_x", _round(hub.get("x"), 2))
+    _put(values, "image_center_y", _round(hub.get("y"), 2))
+    offset = result.get("center_offset_mm") if isinstance(result.get("center_offset_mm"), dict) else {}
+    _put(values, "center_offset_x", _round(offset.get("x"), 2))
+    _put(values, "center_offset_y", _round(offset.get("y"), 2))
+    _put(values, "center_offset", _round(offset.get("magnitude"), 2))
+    _put(values, "center_offset_tolerance", _round(result.get("center_tolerance_mm"), 2))
+    _put(values, "center_offset_passed", _pass_text(result.get("center_offset_passed")))
+    return values
+
+
 def submission_values(case: ImageCase, result: dict) -> dict:
     values = {
         "performed_at": _performed_at(case),
@@ -485,6 +555,8 @@ def submission_values(case: ImageCase, result: dict) -> dict:
         extra = fc2_values(result)
     elif _is_jawcal(result):
         extra = jawcal_values(result)
+    elif _is_jawcal_10x10(result):
+        extra = jawcal_10x10_values(result)
     else:
         extra = dict(flatten_result(result))
     for key, item in extra.items():
@@ -1156,6 +1228,84 @@ def jawcal_form_html(title: str, values: dict, result: dict) -> str:
     return _close_form(parts)
 
 
+def jawcal_10x10_form_html(title: str, values: dict, result: dict) -> str:
+    """Light / radiation field congruence layout, same style as the other ImageQA forms."""
+    parts = ["<body>", '<div class="container-fluid">', f'<h2 class="mb-4">{_esc(title)}</h2>']
+    case_fields = [
+        ("performed_at", "Performed At", "datetime-local", "col-md-6"),
+        ("performed_by", "Performed By", "text", "col-md-6"),
+        ("site", "Site", "text", "col-md-4"),
+        ("device", "Device", "text", "col-md-4"),
+        ("phantom", "Phantom", "text", "col-md-4"),
+        ("pylinac_version", "Pylinac version", "text", "col-md-4"),
+    ]
+    case = "".join(
+        _labeled(field_id, label, kind, col)
+        for field_id, label, kind, col in case_fields
+        if _present(values, field_id)
+    )
+    if case:
+        parts.append(_card("Case Information", f'<div class="row g-3">{case}</div>', primary=True))
+    technique = _technique_section(values)
+    if technique:
+        parts.append(technique)
+
+    if _present(values, "overall_passed"):
+        parts.append(_card("Summary", _value_row("Overall", "overall_passed", "text")))
+
+    setup = "".join(
+        _value_row(label, field_id, kind, grow=kind == "text")
+        for label, field_id, kind in (
+            ("Source to phantom (mm)", "spd_mm", "number"),
+            ("Source to imager (mm)", "sid_mm", "number"),
+            ("Field edge level (%)", "edge_level_percent", "number"),
+            ("Registration ROI", "registration_roi", "text"),
+            ("Rotation (deg)", "registration_angle_deg", "number"),
+            ("Shift X (mm)", "registration_shift_x_mm", "number"),
+            ("Shift Y (mm)", "registration_shift_y_mm", "number"),
+        )
+        if _present(values, field_id)
+    )
+    if setup:
+        parts.append(_card("Setup and Registration", setup))
+
+    jaws = ""
+    if _present(values, "jaw_tolerance"):
+        jaws += _value_row("Tolerance (\u00b1 mm)", "jaw_tolerance")
+    jaws += "".join(_measure_row(jaw, f"jaw_{jaw.lower()}", values) for jaw in _JAWS)
+    if jaws:
+        jaws += _note(
+            "Distance from the center BB (CTR, on the light-field crosshair) to the radiation "
+            "field edge. A jaw passes when |measured - expected| is within the tolerance."
+        )
+        parts.append(_card("Radiation Field Edges from CTR (mm)", jaws))
+
+    field = "".join(
+        _measure_row(label, field_id, values)
+        for label, field_id in (("X", "field_size_x"), ("Y", "field_size_y"))
+    )
+    field += _xy_row("Field center from CTR", "field_center_from_ctr", values)
+    if field:
+        field += _note("For information only; not part of pass/fail.")
+        parts.append(_card("Radiation Field Size (mm)", field))
+
+    offset = _xy_row("Center BB (CTR)", "bb_ctr", values)
+    offset += _xy_row("Image center", "image_center", values)
+    offset += _xy_row("Offset (center BB - image center)", "center_offset", values)
+    offset += _tolerance_row("Offset distance", "center_offset", values)
+    if offset:
+        offset += _note("Passes when the offset distance is at most the tolerance.")
+        parts.append(_card("Center BB Offset (mm)", offset))
+
+    report = _report_section(values)
+    if report:
+        parts.append(report)
+    images = _image_section(values)
+    if images:
+        parts.append(images)
+    return _close_form(parts)
+
+
 def form_html(title: str, values: dict, result: dict | None = None) -> str:
     if _is_catphan(result):
         return catphan_form_html(title, values, result)
@@ -1163,6 +1313,8 @@ def form_html(title: str, values: dict, result: dict | None = None) -> str:
         return fc2_form_html(title, values, result)
     if _is_jawcal(result):
         return jawcal_form_html(title, values, result)
+    if _is_jawcal_10x10(result):
+        return jawcal_10x10_form_html(title, values, result)
     if _is_planar(result):
         return planar_form_html(title, values, result)
 

@@ -260,7 +260,7 @@ def _registration_template(image, spacing: float, origin, mask: np.ndarray | Non
     return {"template": template, "weights": weights, "half_mm": half, "roi": f"{REGISTRATION_LAYER} segmentation"}
 
 
-def _reference_points(workspace: dict) -> dict:
+def _reference_points(workspace: dict, required: tuple[str, ...] = BB_NAMES) -> dict:
     rects = {}
     for item in workspace.get("rects") or []:
         if not isinstance(item, dict) or "name" not in item:
@@ -274,22 +274,45 @@ def _reference_points(workspace: dict) -> dict:
             continue
         name = str(item.get("name") or "")
         x, y = item["coordinates"][:2]
-        if name not in BB_NAMES:
+        if name not in required:
             hits = [
                 rect_name
                 for rect_name, rect in rects.items()
                 if rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3]
             ]
             name = hits[0] if len(hits) == 1 else ""
-        if name in BB_NAMES:
+        if name in required:
             points[name] = {"x": float(x), "y": float(y)}
-    missing = [name for name in BB_NAMES if name not in points]
+    missing = [name for name in required if name not in points]
     if missing:
         raise ValueError("The reference workspace is missing BB positions: " + ", ".join(missing))
     return points
 
 
-def _load_reference(config_path: Path) -> dict:
+def _highpass(image, spacing, highpass_mm: float | None) -> np.ndarray:
+    """Image minus its Gaussian-smoothed copy (sigma ``highpass_mm``), or the
+    image unchanged when ``highpass_mm`` is not set."""
+    values = np.asarray(image, dtype=np.float64)
+    if not highpass_mm:
+        return values
+    from scipy.ndimage import gaussian_filter
+
+    sx, sy = spacing
+    return values - gaussian_filter(values, sigma=(highpass_mm / sy, highpass_mm / sx), mode="nearest")
+
+
+def _load_reference(
+    config_path: Path,
+    required: tuple[str, ...] = BB_NAMES,
+    highpass_mm: float | None = None,
+) -> dict:
+    """Baseline image, REG template, and the marked points named in ``required``.
+
+    Shared with other phantoms that register to a baseline case (for example
+    JawCalBBMV10x10, which only needs CTR). With ``highpass_mm`` the
+    registration compares high-pass filtered images, so smooth dose gradients
+    and nearby field edges do not drive the match.
+    """
     workspace = reference_workspace_path(config_path)
     if not workspace.is_file():
         raise FileNotFoundError(
@@ -300,7 +323,8 @@ def _load_reference(config_path: Path) -> dict:
     signature = (workspace.stat().st_mtime_ns,) + tuple(
         (item.name, item.stat().st_mtime_ns) for item in sorted(data_dir.glob("*")) if item.is_file()
     ) if data_dir.is_dir() else (workspace.stat().st_mtime_ns,)
-    cached = _REFERENCE.get(str(workspace))
+    key = (str(workspace), tuple(required), highpass_mm)
+    cached = _REFERENCE.get(key)
     if cached is not None and cached["signature"] == signature:
         return cached
     document = json.loads(workspace.read_text(encoding="utf-8"))
@@ -310,11 +334,12 @@ def _load_reference(config_path: Path) -> dict:
         "image": image,
         "spacing": spacing,
         "origin": origin,
-        "points": _reference_points(document),
-        **_registration_template(image, spacing, origin, mask),
+        "points": _reference_points(document, required),
+        **_registration_template(_highpass(image, (spacing, spacing), highpass_mm), spacing, origin, mask),
+        "highpass_mm": highpass_mm,
         "signature": signature,
     }
-    _REFERENCE[str(workspace)] = record
+    _REFERENCE[key] = record
     return record
 
 
@@ -411,6 +436,7 @@ def _register(image, spacing, origin, reference: dict) -> tuple[float, float, fl
     # The margin is a whole number of steps so search and template samples
     # line up exactly at zero shift.
     margin = float(np.round(SEARCH_MARGIN_MM / step)) * step
+    image = _highpass(image, spacing, reference.get("highpass_mm"))
     search = _sample(image, spacing, origin, reference["half_mm"] + margin, step)
     if search.shape[0] <= template.shape[0] or search.shape[1] <= template.shape[1]:
         raise ValueError(f"The image does not cover the registration area ({roi}).")

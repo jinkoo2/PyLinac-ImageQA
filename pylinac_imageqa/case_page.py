@@ -671,16 +671,19 @@ class CasePage(QWidget):
                 return
             result = self._read_result()
             centers = result.get("centers_mm") if isinstance(result, dict) else None
+            kind = result.get("analysis_type") if isinstance(result, dict) else None
             if (
-                isinstance(result, dict)
-                and result.get("analysis_type") == "JawCalBBMVOpen"
+                kind in ("JawCalBBMVOpen", "JawCalBBMV10x10")
                 and isinstance(centers, dict)
                 and self.case.folder is not None
             ):
                 path = self._first_dicom()
                 if path is None:
                     raise FileNotFoundError("No DICOM file is available for this case.")
-                from .phantoms.jawcalbbmvopen import open_result_in_labeler
+                if kind == "JawCalBBMV10x10":
+                    from .phantoms.jawcalbbmv10x10 import open_result_in_labeler
+                else:
+                    from .phantoms.jawcalbbmvopen import open_result_in_labeler
 
                 open_result_in_labeler(self.settings, path, result, self.case.folder)
                 return

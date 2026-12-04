@@ -174,6 +174,10 @@ def phantom_pass_fail(result: dict, config: dict | None) -> list[dict]:
         from .phantoms.jawcalbbmvopen import pass_fail_rows
 
         return pass_fail_rows(result)
+    if kind == "jawcalbbmv10x10":
+        from .phantoms.jawcalbbmv10x10 import pass_fail_rows
+
+        return pass_fail_rows(result)
     if kind == "las vegas":
         checks = _LAS_VEGAS_CHECKS
     elif kind.startswith("leeds"):
@@ -279,6 +283,10 @@ def default_phantom_config(phantom: str) -> dict | None:
         from .phantoms.jawcalbbmvopen import default_config
 
         return default_config()
+    if key == "jawcalbbmv10x10":
+        from .phantoms.jawcalbbmv10x10 import default_config as default_10x10_config
+
+        return default_10x10_config()
     return None
 
 
