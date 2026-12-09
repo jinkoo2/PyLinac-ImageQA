@@ -796,10 +796,11 @@ def _render_png(image, spacing, result) -> bytes:
     ax.imshow(
         shown,
         cmap="gray",
-        origin="lower",
+        # Row 0 (gantry / head side) on top, the usual clinical orientation.
+        origin="upper",
         vmin=0,
         vmax=255,
-        extent=(-sx / 2, (width - 0.5) * sx, -sy / 2, (height - 0.5) * sy),
+        extent=(-sx / 2, (width - 0.5) * sx, (height - 0.5) * sy, -sy / 2),
     )
     for name in BB_NAMES:
         center = result["centers_mm"][name]

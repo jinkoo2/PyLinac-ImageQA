@@ -14,7 +14,9 @@ The center BB offset from the image center is reported like JawCalBBMVOpen.
 Which image side belongs to which jaw is set by ``jaw_sides`` in the config.
 ``-x`` / ``+x`` are smaller / larger X (columns); ``-y`` / ``+y`` are smaller
 / larger Y (rows, row 0 first) in the same millimeter coordinates as the BB
-positions in the report.
+positions in the report. Row 0 is the gantry (head, for a head-first supine
+patient) side, so Y2 is ``-y`` and Y1 is ``+y``. Result images are drawn with
+row 0 on top, the usual clinical orientation (head up, feet down).
 """
 
 from __future__ import annotations
@@ -46,6 +48,13 @@ REQUIRED_POINTS = ("CTR",)
 DEFAULT_FIELD_SIZE_MM = 100.0
 DEFAULT_JAW_TOLERANCE_MM = 2.0
 DEFAULT_JAW_SIDES = {"X1": "-x", "X2": "+x", "Y1": "+y", "Y2": "-y"}
+# Shown wherever a jaw is named for people (images, reports, forms), so the
+# orientation is clear. Config keys and result fields keep the bare names.
+JAW_LABELS = {"X1": "X1", "X2": "X2", "Y1": "Y1", "Y2": "Y2 (Gantry)"}
+
+
+def jaw_label(jaw: str) -> str:
+    return JAW_LABELS.get(jaw, jaw)
 DEFAULT_EDGE_LEVEL = 0.5
 
 # Profiles average the lines within this half-width (mm) of the line through CTR.
@@ -347,7 +356,7 @@ def pass_fail_rows(result: dict) -> list[dict]:
         rows.append(
             {
                 "field": f"jaw_{jaw.lower()}",
-                "label": f"{jaw} distance from CTR (mm)",
+                "label": f"{jaw_label(jaw)} distance from CTR (mm)",
                 "value": round(float(distances[jaw]), 2),
                 "limit": f"{float(nominal):g} ± {float(jaw_tol):g}",
                 "passed": statuses[jaw] == "PASS",
@@ -388,7 +397,7 @@ def result_lines(result: dict, source: str = "") -> list[str]:
         difference = result["jaw_differences_mm"][jaw]
         status = f"    {statuses[jaw]}" if jaw in statuses else ""
         lines.append(
-            f"  {jaw}: edge ({edge['x']:.2f}, {edge['y']:.2f})    distance {distance:.2f}    "
+            f"  {jaw_label(jaw)}: edge ({edge['x']:.2f}, {edge['y']:.2f})    distance {distance:.2f}    "
             f"difference {difference:+.2f}{status}"
         )
     size = result["field_size_mm"]
@@ -448,10 +457,10 @@ def _render_png(image, spacing, result) -> bytes:
     ax.imshow(
         shown,
         cmap="gray",
-        origin="lower",
+        origin="upper",
         vmin=0,
         vmax=255,
-        extent=(-sx / 2, (width - 0.5) * sx, -sy / 2, (height - 0.5) * sy),
+        extent=(-sx / 2, (width - 0.5) * sx, (height - 0.5) * sy, -sy / 2),
     )
     x0, y0, x1, y1 = _field_corners(result)
     ctr = result["centers_mm"]["CTR"]
@@ -466,7 +475,7 @@ def _render_png(image, spacing, result) -> bytes:
             ax.text(
                 edge["x"] + dx,
                 (y0 + y1) / 2.0,
-                f"{jaw}\n{result['jaw_distances_mm'][jaw]:.2f}",
+                f"{jaw_label(jaw)}\n{result['jaw_distances_mm'][jaw]:.2f}",
                 color=color,
                 fontsize=9,
                 fontweight="bold",
@@ -480,19 +489,20 @@ def _render_png(image, spacing, result) -> bytes:
             ax.text(
                 (x0 + x1) / 2.0,
                 edge["y"] + dy,
-                f"{jaw}  {result['jaw_distances_mm'][jaw]:.2f}",
+                f"{jaw_label(jaw)}  {result['jaw_distances_mm'][jaw]:.2f}",
                 color=color,
                 fontsize=9,
                 fontweight="bold",
                 ha="center",
-                va="bottom" if dy > 0 else "top",
+                # Row 0 is drawn on top, so larger y is further down the page.
+                va="top" if dy > 0 else "bottom",
             )
     ax.plot(ctr["x"], ctr["y"], marker="+", color=_COLORS["CTR"], markersize=12, markeredgewidth=1.6)
     hub = result["image_center_mm"]
     ax.plot(hub["x"], hub["y"], marker="x", color="white", markersize=8, markeredgewidth=1.2)
     margin = 25.0
     ax.set_xlim(max(-sx / 2, x0 - margin), min((width - 0.5) * sx, x1 + margin))
-    ax.set_ylim(max(-sy / 2, y0 - margin), min((height - 0.5) * sy, y1 + margin))
+    ax.set_ylim(min((height - 0.5) * sy, y1 + margin), max(-sy / 2, y0 - margin))
     ax.set_xlabel("x (mm)")
     ax.set_ylabel("y (mm)")
     offset = result["center_offset_mm"]
@@ -531,7 +541,7 @@ def labeler_annotations(result: dict) -> tuple[list[dict], list[dict]]:
             raise ValueError(f"Detected {jaw} edge is missing.")
         points.append(
             {
-                "name": jaw,
+                "name": jaw_label(jaw),
                 "coordinates": [float(edge["x"]), float(edge["y"]), 1.0],
                 "color": list(_LABELER_COLORS[jaw]),
             }

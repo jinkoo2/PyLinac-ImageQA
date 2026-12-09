@@ -601,4 +601,5 @@ def test_jawcal_10x10_form_title_values_and_layout():
         assert heading in html
     ids = re.findall(r'<input[^>]*\bid="([^"]+)"', html)
     assert [key for key, count in Counter(ids).items() if count > 1] == []
+    assert "Y2 (Gantry)" in html
     assert sorted(ids) == sorted(values)

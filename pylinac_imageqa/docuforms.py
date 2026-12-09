@@ -1272,7 +1272,9 @@ def jawcal_10x10_form_html(title: str, values: dict, result: dict) -> str:
     jaws = ""
     if _present(values, "jaw_tolerance"):
         jaws += _value_row("Tolerance (\u00b1 mm)", "jaw_tolerance")
-    jaws += "".join(_measure_row(jaw, f"jaw_{jaw.lower()}", values) for jaw in _JAWS)
+    from .phantoms.jawcalbbmv10x10 import jaw_label
+
+    jaws += "".join(_measure_row(jaw_label(jaw), f"jaw_{jaw.lower()}", values) for jaw in _JAWS)
     if jaws:
         jaws += _note(
             "Distance from the center BB (CTR, on the light-field crosshair) to the radiation "

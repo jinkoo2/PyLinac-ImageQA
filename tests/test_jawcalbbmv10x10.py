@@ -130,6 +130,8 @@ def test_pass_fail_rows_report_and_tight_tolerances():
     report = "\n".join(result_lines(result))
     assert "Center BB offset from image center:" in report
     assert "X1: edge (" in report
+    assert "Y2 (Gantry): edge (" in report
+    assert rows[3]["label"] == "Y2 (Gantry) distance from CTR (mm)"
     assert "Overall: PASS" in report
 
     tight = analyze_image(_image("case2"), SPACING, dict(_params(), jaw_tolerance_mm=0.0, center_tolerance_mm=0.0))
@@ -141,9 +143,39 @@ def test_pass_fail_rows_report_and_tight_tolerances():
 def test_labeler_workspace_has_ctr_edges_and_field_rect(tmp_path: Path):
     result = analyze_image(_image("case1"), SPACING, _params())
     points, rects = labeler_annotations(result)
-    assert [item["name"] for item in points] == ["CTR", *JAWS]
+    assert [item["name"] for item in points] == ["CTR", "X1", "X2", "Y1", "Y2 (Gantry)"]
     assert rects[0]["name"] == "FIELD"
     path = result_labeler_workspace(_image("case1"), (SPACING, SPACING), result, tmp_path)
     payload = json.loads(path.read_text(encoding="utf-8"))
-    assert [item["name"] for item in payload["points"]] == ["CTR", *JAWS]
+    assert [item["name"] for item in payload["points"]] == ["CTR", "X1", "X2", "Y1", "Y2 (Gantry)"]
     assert payload["rects"][0]["name"] == "FIELD"
+
+
+def test_result_image_shows_row_zero_on_top():
+    import matplotlib
+
+    matplotlib.use("Agg", force=True)
+    from unittest import mock
+
+    import matplotlib.pyplot as plt
+
+    from pylinac_imageqa.phantoms import jawcalbbmv10x10 as module
+
+    result = analyze_image(_image("case1"), SPACING, _params())
+    captured = {}
+    original = plt.close
+
+    def keep(fig):
+        captured["ax"] = fig.axes[0]
+        original(fig)
+
+    with mock.patch.object(plt, "close", keep):
+        module._render_png(_image("case1"), (SPACING, SPACING), result)
+    ax = captured["ax"]
+    bottom, top = ax.get_ylim()
+    assert top < bottom  # y (row) grows downward: row 0 / gantry side on top
+    labels = [text.get_text() for text in ax.texts]
+    assert any(label.startswith("Y2 (Gantry)") for label in labels)
+    y2 = next(t for t in ax.texts if t.get_text().startswith("Y2"))
+    y1 = next(t for t in ax.texts if t.get_text().startswith("Y1"))
+    assert y2.get_position()[1] < y1.get_position()[1]
