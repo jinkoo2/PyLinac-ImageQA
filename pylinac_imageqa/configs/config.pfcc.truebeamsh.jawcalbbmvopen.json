@@ -5,6 +5,7 @@
     "nominal_side_mm": 200.0,
     "side_tolerance_mm": 2.0,
     "center_tolerance_mm": 2.0,
+    "local_search_mm": 4.0,
     "baseline_case_file": "baseline_case.json"
   },
   "publish_pdf_params": {

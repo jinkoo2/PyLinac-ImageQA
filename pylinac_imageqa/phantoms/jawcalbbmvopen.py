@@ -5,7 +5,13 @@ workspace named by baseline_case_file, in the config's .data folder. A new
 image is registered to that reference with a rigid transform, using
 normalized cross-correlation over the pixels of the workspace's REG
 segmentation (the central 4 cm square if the workspace has no REG layer).
-The same transform carries the reference BBs onto the new image. The four outer BBs form a 20 cm square in the image coordinate
+
+A rigid transform keeps every distance between the reference BBs, so on its
+own it could never show a side length change. Each BB is therefore refined
+on its own: starting from the rigid fusion, a translation-only match over the
+pixels of that BB's segmentation (TL, TR, BL, BR, CTR in the baseline case)
+moves the BB to where it is in this image. A BB without a segmentation keeps
+its rigid position. The four outer BBs form a 20 cm square in the image coordinate
 system. Pixel spacing is already in that plane, so the source distances are
 not used to scale the sides again.
 """
@@ -29,6 +35,7 @@ DEFAULT_SIDE_TOLERANCE_MM = 2.0
 DEFAULT_CENTER_TOLERANCE_MM = 2.0
 CENTRAL_MM = 40.0  # fallback registration square when the baseline has no REG layer
 SEARCH_MARGIN_MM = 20.0
+DEFAULT_LOCAL_SEARCH_MM = 4.0  # per-BB translation search, each way, after the rigid fusion
 MAX_ANGLE_DEG = 5.0
 REGISTRATION_LAYER = "REG"
 _WORKSPACE_FILE_KEY = "baseline_case_file"
@@ -61,6 +68,7 @@ def default_config() -> dict:
             "nominal_side_mm": DEFAULT_SIDE_MM,
             "side_tolerance_mm": DEFAULT_SIDE_TOLERANCE_MM,
             "center_tolerance_mm": DEFAULT_CENTER_TOLERANCE_MM,
+            "local_search_mm": DEFAULT_LOCAL_SEARCH_MM,
             "baseline_case_file": "baseline_case.json",
         },
         "publish_pdf_params": {
@@ -227,6 +235,28 @@ def _registration_mask(workspace: Path, document: dict, shape: tuple[int, int]) 
     return mask
 
 
+def _point_masks(workspace: Path, document: dict, shape: tuple[int, int], names) -> dict:
+    """The baseline segmentation named after each point (e.g. TL.mha), where there is one."""
+    layers = document.get("segmentations")
+    if not isinstance(layers, dict):
+        return {}
+    masks = {}
+    for name in names:
+        layer = layers.get(name)
+        if not isinstance(layer, dict) or not layer.get("file"):
+            continue
+        file_name = str(layer["file"])
+        if file_name != Path(file_name).name:
+            raise ValueError(f"The {name} segmentation file must be a file name, not a path.")
+        path = Path(str(workspace) + ".data") / file_name
+        if not path.is_file():
+            raise FileNotFoundError(f"The {name} segmentation file was not found.\n{path}")
+        mask = _read_mha_mask(path, shape)
+        if mask.any():
+            masks[name] = mask
+    return masks
+
+
 def _registration_template(image, spacing: float, origin, mask: np.ndarray | None) -> dict:
     """Reference patch and its ROI weights, centered on the reference image center.
 
@@ -332,6 +362,7 @@ def _load_reference(
     mask = _registration_mask(workspace, document, image.shape)
     record = {
         "image": image,
+        "point_masks": _point_masks(workspace, document, image.shape, required),
         "spacing": spacing,
         "origin": origin,
         "points": _reference_points(document, required),
@@ -475,6 +506,68 @@ def _transfer_points(points: dict, angle: float, tx: float, ty: float, ref_cente
     return moved
 
 
+def _refine_points(image, spacing, origin, reference: dict, angle: float, tx: float, ty: float, search_mm: float) -> dict:
+    """Per-BB translation on top of the rigid fusion.
+
+    For each point with a baseline segmentation, the current image is
+    resampled onto the baseline grid around that segmentation through the
+    rigid transform, and the translation with the best normalized
+    cross-correlation over the segmentation pixels is found (whole pixels,
+    then a parabolic sub-pixel peak). The point moves by that translation in
+    the baseline frame and is then carried over with the rigid transform.
+    Returns {name: {"x", "y", "shift_x", "shift_y", "ncc"}}; points without a
+    segmentation get the rigid position and None for the shift.
+    """
+    from scipy.ndimage import map_coordinates
+
+    base = reference["image"]
+    step = float(reference["spacing"])
+    rox, roy = reference["origin"]
+    ref_center = image_center(base.shape, reference["origin"], (step, step))
+    current_center = image_center(image.shape, origin, spacing)
+    rigid = _transfer_points(reference["points"], angle, tx, ty, ref_center, current_center)
+    sx, sy = spacing
+    ox, oy = origin
+    current = np.asarray(image, dtype=np.float64)
+    fill = float(np.median(current))
+    margin = max(1, int(np.ceil(search_mm / step)))
+    rad = np.deg2rad(-angle)
+    ca, sa = np.cos(rad), np.sin(rad)
+    refined = {}
+    for name, point in reference["points"].items():
+        mask = reference.get("point_masks", {}).get(name)
+        if mask is None:
+            refined[name] = dict(rigid[name], shift_x=None, shift_y=None, ncc=None)
+            continue
+        rows, cols = np.nonzero(mask)
+        r0, r1, c0, c1 = rows.min(), rows.max(), cols.min(), cols.max()
+        template = base[r0 : r1 + 1, c0 : c1 + 1]
+        weights = mask[r0 : r1 + 1, c0 : c1 + 1].astype(np.float64)
+        grid_rows, grid_cols = np.meshgrid(
+            np.arange(r0 - margin, r1 + margin + 1), np.arange(c0 - margin, c1 + margin + 1), indexing="ij"
+        )
+        dx = rox + grid_cols * step - ref_center[0]
+        dy = roy + grid_rows * step - ref_center[1]
+        qx = current_center[0] + ca * dx - sa * dy + tx
+        qy = current_center[1] + sa * dx + ca * dy + ty
+        search = map_coordinates(current, [(qy - oy) / sy, (qx - ox) / sx], order=1, cval=fill)
+        score = _masked_ncc(search, template, weights)
+        row, col, peak = _subpixel_peak(score)
+        if min(row, col) < 0.5 or max(row, col) > 2 * margin - 0.5:
+            raise ValueError(
+                f"BB {name} moved more than {search_mm:g} mm from the rigid fusion "
+                "(local_search_mm); check the setup or the baseline case."
+            )
+        shift_x = (col - margin) * step
+        shift_y = (row - margin) * step
+        moved = _transfer_points(
+            {name: {"x": point["x"] + shift_x, "y": point["y"] + shift_y}},
+            angle, tx, ty, ref_center, current_center,
+        )[name]
+        refined[name] = dict(moved, shift_x=float(shift_x), shift_y=float(shift_y), ncc=float(peak))
+    return refined
+
+
 def _separation(centers: dict, start: str, end: str) -> float:
     dx = centers[start]["x"] - centers[end]["x"]
     dy = centers[start]["y"] - centers[end]["y"]
@@ -511,6 +604,9 @@ def analyze_image(
     center_tolerance = _number(settings, "center_tolerance_mm", DEFAULT_CENTER_TOLERANCE_MM)
     if side_tolerance < 0 or center_tolerance < 0:
         raise ValueError("Tolerances must not be negative.")
+    local_search = _number(settings, "local_search_mm", DEFAULT_LOCAL_SEARCH_MM)
+    if local_search <= 0:
+        raise ValueError("local_search_mm must be positive.")
     spacing_xy = (sx, sy)
     reference = _load_reference(config_path or reference_config_path())
     angle, tx, ty = _register(image, spacing_xy, origin, reference)
@@ -521,7 +617,14 @@ def analyze_image(
         (reference["spacing"], reference["spacing"]),
     )
     current_center = image_center(image.shape, origin, spacing_xy)
-    centers = _transfer_points(reference["points"], angle, tx, ty, ref_center, current_center)
+    rigid_centers = _transfer_points(reference["points"], angle, tx, ty, ref_center, current_center)
+    refined = _refine_points(image, spacing_xy, origin, reference, angle, tx, ty, local_search)
+    centers = {name: {"x": item["x"], "y": item["y"]} for name, item in refined.items()}
+    local = {
+        name: {"x": item["shift_x"], "y": item["shift_y"], "ncc": item["ncc"]}
+        for name, item in refined.items()
+        if item["shift_x"] is not None
+    }
     distances = {}
     differences = {}
     for start, end in OUTER_SIDES:
@@ -548,6 +651,9 @@ def analyze_image(
         "analysis_type": "JawCalBBMVOpen",
         "registration_roi": reference["roi"],
         "registration": {"angle_deg": -angle, "shift_x_mm": tx, "shift_y_mm": ty},
+        "local_search_mm": local_search,
+        "local_shifts_mm": local,
+        "rigid_centers_mm": rigid_centers,
         "spd_mm": spd,
         "sid_mm": sid,
         "nominal_side_mm": nominal_side,
@@ -684,6 +790,15 @@ def result_lines(result: dict, source: str = "") -> list[str]:
     for name in BB_NAMES:
         center = result["centers_mm"][name]
         lines.append(f"  {name}: ({center['x']:.2f}, {center['y']:.2f})")
+    local = result.get("local_shifts_mm") or {}
+    if local:
+        lines.append("Per-BB adjustment from the rigid fusion (mm, baseline frame), NCC:")
+        for name in BB_NAMES:
+            if name in local:
+                item = local[name]
+                lines.append(f"  {name}: ({item['x']:+.2f}, {item['y']:+.2f})    NCC {item['ncc']:.3f}")
+            else:
+                lines.append(f"  {name}: none (no {name} segmentation in the baseline case)")
     nominal = result["nominal_side_mm"]
     side_tol = result.get("side_tolerance_mm")
     tolerance = f", tolerance ±{side_tol:.2f} mm" if side_tol is not None else ""

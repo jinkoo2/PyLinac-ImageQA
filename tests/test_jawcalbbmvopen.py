@@ -82,7 +82,7 @@ def test_detected_centers_stay_near_the_manual_points():
         for name in BB_NAMES:
             center = result["centers_mm"][name]
             error = float(np.hypot(center["x"] - points[name][0], center["y"] - points[name][1]))
-            limit = 0.15 if case == "case1" else 1.5
+            limit = 0.15 if case == "case1" else 0.75
             assert error < limit, (case, name, error)
         centers = result["centers_mm"]
         imager = float(np.hypot(centers["TL"]["x"] - centers["TR"]["x"], centers["TL"]["y"] - centers["TR"]["y"]))
@@ -266,3 +266,52 @@ def test_tight_tolerances_fail():
 def test_negative_tolerance_is_rejected():
     with pytest.raises(ValueError):
         analyze_image(_image("case1"), SPACING, {"side_tolerance_mm": -1})
+
+
+def test_each_bb_is_refined_from_its_own_segmentation():
+    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    assert config["analysis_params"]["local_search_mm"] == 4
+    result = analyze_image(_image("case3"), SPACING, config["analysis_params"])
+    assert sorted(result["local_shifts_mm"]) == sorted(BB_NAMES)
+    # case3 does not match the baseline rigidly: the BBs move by different amounts.
+    shifts = np.array([[item["x"], item["y"]] for item in result["local_shifts_mm"].values()])
+    assert np.abs(shifts).max() > 0.5
+    report = "\n".join(result_lines(result))
+    assert "Per-BB adjustment from the rigid fusion" in report
+
+
+def test_side_lengths_follow_a_magnified_image():
+    """A rigid fusion alone would keep the baseline side lengths; the per-BB
+    refinement must see a 1 % larger square."""
+    from scipy.ndimage import affine_transform
+
+    image = _image("case1")
+    scale = 1.01
+    center = (np.array(image.shape) - 1) / 2.0
+    zoomed = affine_transform(image, np.eye(2) / scale, offset=center - center / scale, order=1, mode="nearest")
+    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    before = analyze_image(image, SPACING, config["analysis_params"])
+    after = analyze_image(zoomed, SPACING, config["analysis_params"])
+    for key, length in before["outer_distances_mm"].items():
+        assert after["outer_distances_mm"][key] == pytest.approx(length * scale, abs=0.15), key
+
+
+def test_one_moved_bb_changes_only_its_sides():
+    from scipy.ndimage import shift
+
+    image = _image("case1")
+    _, manual = _workspace("case1")
+    x, y = manual["TL"]
+    row, col = int(round(y / SPACING)), int(round(x / SPACING))
+    half = 20
+    moved = image.copy()
+    patch = shift(image, (0.0, 3.0), order=1, mode="nearest")  # TL 3 px (1.34 mm) to +x
+    moved[row - half : row + half, col - half : col + half] = patch[row - half : row + half, col - half : col + half]
+    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    before = analyze_image(image, SPACING, config["analysis_params"])
+    after = analyze_image(moved, SPACING, config["analysis_params"])
+    step = 3.0 * SPACING
+    assert after["centers_mm"]["TL"]["x"] - before["centers_mm"]["TL"]["x"] == pytest.approx(step, abs=0.15)
+    assert after["outer_distances_mm"]["TL-TR"] == pytest.approx(before["outer_distances_mm"]["TL-TR"] - step, abs=0.15)
+    assert after["outer_distances_mm"]["TR-BR"] == pytest.approx(before["outer_distances_mm"]["TR-BR"], abs=0.05)
+    assert after["outer_distances_mm"]["BR-BL"] == pytest.approx(before["outer_distances_mm"]["BR-BL"], abs=0.05)

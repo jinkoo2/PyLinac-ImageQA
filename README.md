@@ -27,6 +27,8 @@ A 3D series selects CatPhan when CatPhan is the only 3D phantom. A 2D series sel
 
 Phantom modules and `config.{site}.{device}.{phantom}.json` files are in this project.
 
+How each phantom is analyzed, including the custom JawCalBBMVOpen and JawCalBBMV10x10 algorithms, is described in [ALGORITHMS.md](ALGORITHMS.md).
+
 ## CI / CD
 
 GitHub Actions runs tests on Linux, Windows, and macOS for every push and pull request (`.github/workflows/ci.yml`).
