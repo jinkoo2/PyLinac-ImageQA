@@ -673,7 +673,7 @@ class CasePage(QWidget):
             centers = result.get("centers_mm") if isinstance(result, dict) else None
             kind = result.get("analysis_type") if isinstance(result, dict) else None
             if (
-                kind in ("JawCalBBMVOpen", "JawCalBBMV10x10")
+                kind in ("JawCalBBMVOpen", "JawCalBBkV", "JawCalBBMV10x10")
                 and isinstance(centers, dict)
                 and self.case.folder is not None
             ):

@@ -1,6 +1,6 @@
 # Pylinac-ImageQA Algorithms
 
-This file describes how each phantom is analyzed. CatPhan, QCkV, QC3, FC2MV, Leeds TOR and Las Vegas use pylinac. JawCalBBMVOpen and JawCalBBMV10x10 are custom algorithms in this project.
+This file describes how each phantom is analyzed. CatPhan, QCkV, QC3, FC2MV, Leeds TOR and Las Vegas use pylinac. JawCalBBMVOpen, JawCalBBkV and JawCalBBMV10x10 are custom algorithms in this project.
 
 ## Common conventions
 
@@ -14,7 +14,7 @@ Each analysis reads `config.{site}.{device}.{phantom}.json` (all lower case) fro
 - Row 0 is the gantry side, which is the head side for a head-first supine patient. Result images and Image Labeler 2D show row 0 on top: head up, feet down. Larger y is further down the image.
 - The image center is the center of the pixel grid: ((columns - 1) / 2 × spacing, (rows - 1) / 2 × spacing).
 
-### Pixel spacing of MV images (custom phantoms)
+### Pixel spacing of MV and kV images (custom phantoms)
 
 RT images store `ImagePlanePixelSpacing` at the imager. It is scaled to the phantom plane by SAD / SID:
 - SAD comes from `RadiationMachineSAD`, or `spd_mm` when the tag is missing.
@@ -47,7 +47,7 @@ Pass/fail for Las Vegas and Leeds TOR is added by this project. Each value in th
 | Integral uniformity (%) | ≥ 87 | ≥ 98 |
 | Relative MTF 50% (lp/mm) | — | ≥ 1.05 |
 
-## Baseline registration (shared by both JawCal phantoms)
+## Baseline registration (shared by all JawCal phantoms)
 
 Each new image is registered to the baseline case image with a rigid transform: a rotation about the image center plus a translation.
 
@@ -96,6 +96,19 @@ The report lists each BB's adjustment from the rigid fusion and its NCC.
 The result is relative to the baseline: each side length is the baseline's clicked distance plus how far each BB moved relative to the baseline. So the accuracy of the baseline points carries into every side length.
 
 Reference cases and validation: `ref_cases/JawCalBBMVOpen/JawCalBBMVOpen.md`, `tests/test_jawcalbbmvopen.py`.
+
+## JawCalBBkV: kV image geometry check
+
+Same phantom and the same algorithm as JawCalBBMVOpen, on a kV image (`pylinac_imageqa/phantoms/jawcalbbkv.py` calls the JawCalBBMVOpen code with its own settings). The differences:
+
+- The outer BBs form a 10 cm square: `nominal_side_mm` is 100, with ±2 mm (`side_tolerance_mm`).
+- Only the corner BBs (TL, TR, BL, BR) get the per-BB translation adjustment. CTR keeps its position from the rigid fusion.
+- The center BB offset from the image center has the same check: at most 2 mm (`center_tolerance_mm`).
+- The baseline case is in `config.pfcc.truebeamsh.jawcalbbkv.json.data`. Its image may be stored with 32-bit pixels.
+
+A metal wire lying over a BB lowers that BB's NCC (about 0.44 instead of 0.96 on the reference wire case) without moving the match: the BB is still found within 0.12 mm of the manual point.
+
+Reference cases and validation: `ref_cases/JawCalBBkV/JawCalBBkV.md`, `tests/test_jawcalbbkv.py`.
 
 ## JawCalBBMV10x10: light field / radiation field congruence
 

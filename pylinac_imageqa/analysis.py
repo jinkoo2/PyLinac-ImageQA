@@ -170,7 +170,7 @@ def phantom_pass_fail(result: dict, config: dict | None) -> list[dict]:
     analysis_params) and carry a ``limit`` text instead of a minimum.
     """
     kind = str((result or {}).get("analysis_type") or "").strip().lower()
-    if kind == "jawcalbbmvopen":
+    if kind in ("jawcalbbmvopen", "jawcalbbkv"):
         from .phantoms.jawcalbbmvopen import pass_fail_rows
 
         return pass_fail_rows(result)
@@ -283,6 +283,10 @@ def default_phantom_config(phantom: str) -> dict | None:
         from .phantoms.jawcalbbmvopen import default_config
 
         return default_config()
+    if key == "jawcalbbkv":
+        from .phantoms.jawcalbbkv import default_config as default_kv_config
+
+        return default_kv_config()
     if key == "jawcalbbmv10x10":
         from .phantoms.jawcalbbmv10x10 import default_config as default_10x10_config
 

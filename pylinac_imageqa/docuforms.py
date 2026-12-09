@@ -65,6 +65,7 @@ def form_id(site: str, device: str, phantom: str) -> str:
 # Form titles that describe the test, keyed by lower-case phantom name.
 _PHANTOM_TITLES = {
     "jawcalbbmvopen": "MV Image Geometry Check (JawCalBBMVOpen)",
+    "jawcalbbkv": "kV Image Geometry Check (JawCalBBkV)",
     "jawcalbbmv10x10": "Light/Radiation Field Congruence (JawCalBBMV10x10)",
 }
 
@@ -205,10 +206,10 @@ def _is_fc2(result: dict | None) -> bool:
 
 
 def _is_jawcal(result: dict | None) -> bool:
-    """Jaw calibration BBs on an MV open field (custom ImageQA analysis)."""
+    """Jaw calibration BBs on an MV open field or a kV image (custom ImageQA analyses)."""
     if not isinstance(result, dict):
         return False
-    return str(result.get("analysis_type") or "").strip().lower() == "jawcalbbmvopen"
+    return str(result.get("analysis_type") or "").strip().lower() in ("jawcalbbmvopen", "jawcalbbkv")
 
 
 def _is_jawcal_10x10(result: dict | None) -> bool:

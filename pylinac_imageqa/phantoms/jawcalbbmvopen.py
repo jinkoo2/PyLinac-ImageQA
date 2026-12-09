@@ -40,6 +40,12 @@ MAX_ANGLE_DEG = 5.0
 REGISTRATION_LAYER = "REG"
 _WORKSPACE_FILE_KEY = "baseline_case_file"
 _REFERENCE: dict = {}
+ANALYSIS_TYPE = "JawCalBBMVOpen"
+# Report heading and PDF/CSV name per analysis type. JawCalBBkV reuses this module.
+_TITLES = {
+    "JawCalBBMVOpen": ("Jaw Calibration BB, MV open field", "Jaw Calibration BB MV Open"),
+    "JawCalBBkV": ("Jaw Calibration BB, kV image", "Jaw Calibration BB kV"),
+}
 
 _COLORS = {
     "TL": "#ff2a2a",
@@ -59,13 +65,13 @@ _LABELER_COLORS = {
 }
 
 
-def default_config() -> dict:
-    """Config for a new JawCalBBMVOpen file."""
+def default_config(nominal_side_mm: float = DEFAULT_SIDE_MM) -> dict:
+    """Config for a new JawCalBBMVOpen file (JawCalBBkV passes its own side)."""
     return {
         "analysis_params": {
             "spd_mm": DEFAULT_SPD_MM,
             "sid_mm": DEFAULT_SID_MM,
-            "nominal_side_mm": DEFAULT_SIDE_MM,
+            "nominal_side_mm": float(nominal_side_mm),
             "side_tolerance_mm": DEFAULT_SIDE_TOLERANCE_MM,
             "center_tolerance_mm": DEFAULT_CENTER_TOLERANCE_MM,
             "local_search_mm": DEFAULT_LOCAL_SEARCH_MM,
@@ -107,15 +113,15 @@ def _number(params: dict, key: str, default: float) -> float:
     return value
 
 
-def reference_config_path(device_id: str | None = None) -> Path:
+def reference_config_path(device_id: str | None = None, phantom: str = ANALYSIS_TYPE) -> Path:
     """Phantom config whose ``.data`` folder holds the registration reference."""
     if device_id:
         site, separator, device = str(device_id).partition("|")
         if separator and site and device:
             from ..analysis import phantom_config_file
 
-            return phantom_config_file(site, device, "JawCalBBMVOpen")
-    return Path(__file__).resolve().parent.parent / "configs" / "config.pfcc.truebeamsh.jawcalbbmvopen.json"
+            return phantom_config_file(site, device, phantom)
+    return Path(__file__).resolve().parent.parent / "configs" / f"config.pfcc.truebeamsh.{phantom.lower()}.json"
 
 
 def workspace_filename(config: dict) -> str:
@@ -152,6 +158,18 @@ def _mhd_value(header: str, key: str) -> str:
     raise ValueError(f"Reference image header is missing {key}.")
 
 
+_MET_TYPES = {
+    "MET_UCHAR": "u1",
+    "MET_CHAR": "i1",
+    "MET_USHORT": "<u2",
+    "MET_SHORT": "<i2",
+    "MET_UINT": "<u4",
+    "MET_INT": "<i4",
+    "MET_FLOAT": "<f4",
+    "MET_DOUBLE": "<f8",
+}
+
+
 def _read_reference_image(workspace: Path) -> tuple[np.ndarray, float, tuple[float, float]]:
     data_dir = Path(str(workspace) + ".data")
     header_path = data_dir / "input_image.mhd"
@@ -164,7 +182,10 @@ def _read_reference_image(workspace: Path) -> tuple[np.ndarray, float, tuple[flo
     blob = (data_dir / _mhd_value(header, "ElementDataFile")).read_bytes()
     if _mhd_value(header, "CompressedData").lower() == "true":
         blob = zlib.decompress(blob)
-    image = np.frombuffer(blob, dtype="<u2").reshape(height, width).astype(np.float64)
+    element = _mhd_value(header, "ElementType")
+    if element not in _MET_TYPES:
+        raise ValueError(f"Reference image has an unsupported ElementType {element}.")
+    image = np.frombuffer(blob, dtype=_MET_TYPES[element]).reshape(height, width).astype(np.float64)
     if abs(sx - sy) > 1e-6:
         raise ValueError("The reference image pixel spacing is not square.")
     return image, sx, (ox, oy)
@@ -192,16 +213,7 @@ def _read_mha_mask(path: Path, shape: tuple[int, int]) -> np.ndarray:
         compressed = False
     if compressed:
         blob = zlib.decompress(blob)
-    types = {
-        "MET_UCHAR": "u1",
-        "MET_CHAR": "i1",
-        "MET_USHORT": "<u2",
-        "MET_SHORT": "<i2",
-        "MET_UINT": "<u4",
-        "MET_INT": "<i4",
-        "MET_FLOAT": "<f4",
-        "MET_DOUBLE": "<f8",
-    }
+    types = _MET_TYPES
     element = _mhd_value(header, "ElementType")
     if element not in types:
         raise ValueError(f"{path.name} has an unsupported ElementType {element}.")
@@ -506,7 +518,9 @@ def _transfer_points(points: dict, angle: float, tx: float, ty: float, ref_cente
     return moved
 
 
-def _refine_points(image, spacing, origin, reference: dict, angle: float, tx: float, ty: float, search_mm: float) -> dict:
+def _refine_points(
+    image, spacing, origin, reference: dict, angle: float, tx: float, ty: float, search_mm: float, names=None
+) -> dict:
     """Per-BB translation on top of the rigid fusion.
 
     For each point with a baseline segmentation, the current image is
@@ -516,7 +530,8 @@ def _refine_points(image, spacing, origin, reference: dict, angle: float, tx: fl
     then a parabolic sub-pixel peak). The point moves by that translation in
     the baseline frame and is then carried over with the rigid transform.
     Returns {name: {"x", "y", "shift_x", "shift_y", "ncc"}}; points without a
-    segmentation get the rigid position and None for the shift.
+    segmentation, or not in ``names`` (all points when None), get the rigid
+    position and None for the shift.
     """
     from scipy.ndimage import map_coordinates
 
@@ -536,7 +551,7 @@ def _refine_points(image, spacing, origin, reference: dict, angle: float, tx: fl
     refined = {}
     for name, point in reference["points"].items():
         mask = reference.get("point_masks", {}).get(name)
-        if mask is None:
+        if mask is None or (names is not None and name not in names):
             refined[name] = dict(rigid[name], shift_x=None, shift_y=None, ncc=None)
             continue
         rows, cols = np.nonzero(mask)
@@ -580,8 +595,14 @@ def analyze_image(
     params: dict | None = None,
     origin=(0.0, 0.0),
     config_path: Path | None = None,
+    analysis_type: str = ANALYSIS_TYPE,
+    default_side_mm: float = DEFAULT_SIDE_MM,
+    refine_names=None,
 ) -> dict:
-    """Find the five BB centers, the 20 cm square sides, and the center offset.
+    """Find the five BB centers, the outer square sides, and the center offset.
+
+    ``analysis_type``, ``default_side_mm`` and ``refine_names`` (the BBs that
+    get the per-BB adjustment; all when None) let JawCalBBkV reuse this.
 
     Centers come from the baseline case, moved by the rigid registration.
     """
@@ -597,7 +618,7 @@ def analyze_image(
     sid = _number(settings, "sid_mm", DEFAULT_SID_MM)
     if spd <= 0 or sid <= 0:
         raise ValueError("Source distances must be positive.")
-    nominal_side = _number(settings, "nominal_side_mm", DEFAULT_SIDE_MM)
+    nominal_side = _number(settings, "nominal_side_mm", default_side_mm)
     if nominal_side <= 0:
         raise ValueError("The nominal square side must be positive.")
     side_tolerance = _number(settings, "side_tolerance_mm", DEFAULT_SIDE_TOLERANCE_MM)
@@ -608,7 +629,7 @@ def analyze_image(
     if local_search <= 0:
         raise ValueError("local_search_mm must be positive.")
     spacing_xy = (sx, sy)
-    reference = _load_reference(config_path or reference_config_path())
+    reference = _load_reference(config_path or reference_config_path(phantom=analysis_type))
     angle, tx, ty = _register(image, spacing_xy, origin, reference)
     ref_origin = reference["origin"]
     ref_center = image_center(
@@ -618,7 +639,7 @@ def analyze_image(
     )
     current_center = image_center(image.shape, origin, spacing_xy)
     rigid_centers = _transfer_points(reference["points"], angle, tx, ty, ref_center, current_center)
-    refined = _refine_points(image, spacing_xy, origin, reference, angle, tx, ty, local_search)
+    refined = _refine_points(image, spacing_xy, origin, reference, angle, tx, ty, local_search, refine_names)
     centers = {name: {"x": item["x"], "y": item["y"]} for name, item in refined.items()}
     local = {
         name: {"x": item["shift_x"], "y": item["shift_y"], "ncc": item["ncc"]}
@@ -648,7 +669,7 @@ def analyze_image(
     center_status = _status(offset["magnitude"] <= center_tolerance)
     overall = _status(all(value == "PASS" for value in side_status.values()) and center_status == "PASS")
     return {
-        "analysis_type": "JawCalBBMVOpen",
+        "analysis_type": analysis_type,
         "registration_roi": reference["roi"],
         "registration": {"angle_deg": -angle, "shift_x_mm": tx, "shift_y_mm": ty},
         "local_search_mm": local_search,
@@ -781,7 +802,8 @@ def load_dicom_image(path: str | Path, spd_mm: float = DEFAULT_SPD_MM, sid_mm: f
 
 def result_lines(result: dict, source: str = "") -> list[str]:
     """Text report. Sides are compared with the 20 cm square."""
-    lines = ["Jaw Calibration BB, MV open field"]
+    kind = str(result.get("analysis_type") or ANALYSIS_TYPE)
+    lines = [_TITLES.get(kind, _TITLES[ANALYSIS_TYPE])[0]]
     if source:
         lines.append(f"File: {source}")
     lines.append(f"Source to phantom: {result['spd_mm']:.0f} mm")
@@ -798,7 +820,7 @@ def result_lines(result: dict, source: str = "") -> list[str]:
                 item = local[name]
                 lines.append(f"  {name}: ({item['x']:+.2f}, {item['y']:+.2f})    NCC {item['ncc']:.3f}")
             else:
-                lines.append(f"  {name}: none (no {name} segmentation in the baseline case)")
+                lines.append(f"  {name}: none (rigid fusion only)")
     nominal = result["nominal_side_mm"]
     side_tol = result.get("side_tolerance_mm")
     tolerance = f", tolerance ±{side_tol:.2f} mm" if side_tol is not None else ""
@@ -944,7 +966,9 @@ def _render_png(image, spacing, result) -> bytes:
 class _Report:
     common_name = "Jaw Calibration BB MV Open"
 
-    def __init__(self, lines: list[str], png: bytes, source: str):
+    def __init__(self, lines: list[str], png: bytes, source: str, common_name: str | None = None):
+        if common_name:
+            self.common_name = common_name
         self._lines = lines
         self._png = png
         self.image = type("ImagePath", (), {"path": source})()
@@ -964,6 +988,21 @@ class _Report:
 
 
 def run_analysis(device_id, input_file, output_dir, config, notes, metadata, log_message):
+    return run_jawcal_analysis(device_id, input_file, output_dir, config, notes, metadata, log_message)
+
+
+def run_jawcal_analysis(
+    device_id,
+    input_file,
+    output_dir,
+    config,
+    notes,
+    metadata,
+    log_message,
+    analysis_type: str = ANALYSIS_TYPE,
+    default_side_mm: float = DEFAULT_SIDE_MM,
+    refine_names=None,
+):
     from . import helper
 
     if not input_file or not Path(input_file).is_file():
@@ -978,9 +1017,17 @@ def run_analysis(device_id, input_file, output_dir, config, notes, metadata, log
     spd_mm = float((params or {}).get("spd_mm", DEFAULT_SPD_MM) or DEFAULT_SPD_MM)
     sid_mm = float((params or {}).get("sid_mm", DEFAULT_SID_MM) or DEFAULT_SID_MM)
     image, spacing = load_dicom_image(input_file, spd_mm, sid_mm)
-    config_path = reference_config_path(device_id)
+    config_path = reference_config_path(device_id, analysis_type)
     log_message("Running analysis...")
-    result = analyze_image(image, spacing, params, config_path=config_path)
+    result = analyze_image(
+        image,
+        spacing,
+        params,
+        config_path=config_path,
+        analysis_type=analysis_type,
+        default_side_mm=default_side_mm,
+        refine_names=refine_names,
+    )
     lines = result_lines(result, source=str(input_file))
     for line in lines:
         log_message(line)
@@ -988,7 +1035,7 @@ def run_analysis(device_id, input_file, output_dir, config, notes, metadata, log
     png_path = output / "analyzed_image.png"
     png_path.write_bytes(png)
     log_message(f"saving image: {png_path}")
-    report = _Report(lines, png, str(input_file))
+    report = _Report(lines, png, str(input_file), _TITLES.get(analysis_type, _TITLES[ANALYSIS_TYPE])[1])
     helper.copy_logo(config=config, output_dir=str(output), log_message=log_message)
     helper.publish_planar_pdf(
         phantom=report,
