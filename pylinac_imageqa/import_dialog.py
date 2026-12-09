@@ -42,6 +42,66 @@ from .settings import output_dir, project_root
 _PHANTOM_COLUMN = 13
 
 
+
+_DATE_COLUMN = 3
+_TIME_COLUMN = 4
+_NUMBER_COLUMNS = (9, 12)  # Beam number, Files
+# Columns whose first header click sorts newest / largest first.
+_DESCENDING_FIRST = (_DATE_COLUMN, _TIME_COLUMN)
+
+
+def row_values(item: dict) -> list[str]:
+    """Text of every column except Phantom, in table order."""
+    return [
+        "3D" if int(item.get("dim") or 2) == 3 else "2D",
+        str(item.get("patient") or ""),
+        str(item.get("modality") or ""),
+        str(item.get("date") or ""),
+        str(item.get("time") or ""),
+        str(item.get("description") or ""),
+        str(item.get("plan_file") or ""),
+        str(item.get("plan_name") or ""),
+        str(item.get("beam_name") or ""),
+        str(item.get("beam_number") or ""),
+        str(item.get("operator") or ""),
+        str(item.get("station") or ""),
+        str(len(item.get("files") or [])),
+    ]
+
+
+def _sort_key(item: dict, column: int):
+    """Sort key for one column, or None when the cell is empty."""
+    if column == _PHANTOM_COLUMN:
+        text = str(item.get("phantom") or "")
+        return text.lower() or None
+    values = row_values(item)
+    text = values[column] if 0 <= column < len(values) else ""
+    if not text:
+        return None
+    if column == _DATE_COLUMN:
+        # Dates are YYYY-MM-DD and times HH:MM:SS, so text order is time order.
+        return (text, values[_TIME_COLUMN])
+    if column in _NUMBER_COLUMNS:
+        try:
+            return (0, float(text), "")
+        except ValueError:
+            return (1, 0.0, text.lower())
+    return text.lower()
+
+
+def sort_series(series: list[dict], column: int, descending: bool) -> list[dict]:
+    """Rows sorted by one column. Empty cells go last in either direction, and
+    equal rows keep their order."""
+    filled = [item for item in series if _sort_key(item, column) is not None]
+    empty = [item for item in series if _sort_key(item, column) is None]
+    filled.sort(key=lambda item: _sort_key(item, column), reverse=descending)
+    return filled + empty
+
+
+def newest_first(series: list[dict]) -> list[dict]:
+    """Sort by acquisition date and time, newest on top; rows without a date go last."""
+    return sort_series(series, _DATE_COLUMN, True)
+
 class ScanWorker(QThread):
     finished_ok = pyqtSignal(object)
     folder_done = pyqtSignal(object)
@@ -264,6 +324,15 @@ class ImportDialog(QDialog):
         self.table.setAlternatingRowColors(True)
         self.table.itemSelectionChanged.connect(self._on_selection)
         self.table.itemDoubleClicked.connect(self._accept_row)
+        # Sorting is done on self._series (rows index into it), not by Qt.
+        self._sort_column = _DATE_COLUMN
+        self._sort_descending = True
+        header = self.table.horizontalHeader()
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(True)
+        header.setSortIndicator(self._sort_column, Qt.DescendingOrder)
+        header.sectionClicked.connect(self._on_header_clicked)
+        header.setToolTip("Click a column header to sort. Click again to reverse.")
 
         self.summary = QLabel(
             "Parse reads case folders named yy-MM-dd_hh-mm-ss directly inside this folder. "
@@ -509,35 +578,34 @@ class ImportDialog(QDialog):
         if series and not self._selected_indexes():
             self.table.selectRow(0)
 
+    def _sorted(self, series: list[dict]) -> list[dict]:
+        return sort_series(series, self._sort_column, self._sort_descending)
+
+    def _on_header_clicked(self, column: int) -> None:
+        if column == self._sort_column:
+            self._sort_descending = not self._sort_descending
+        else:
+            self._sort_column = column
+            self._sort_descending = column in _DESCENDING_FIRST
+        self.table.horizontalHeader().setSortIndicator(
+            column, Qt.DescendingOrder if self._sort_descending else Qt.AscendingOrder
+        )
+        if self._series:
+            self._redraw(list(self._series))
+
     def _fill_table(self, series: list[dict]) -> None:
         self._memory = self._load_memory()
-        self._series = series
+        self._series = self._sorted(series)
         self.table.setRowCount(0)
-        self.table.setRowCount(len(series))
-        for row, item in enumerate(series):
+        self.table.setRowCount(len(self._series))
+        for row, item in enumerate(self._series):
             self._write_row(row, item)
         self.table.resizeColumnsToContents()
         self.table.setColumnWidth(_PHANTOM_COLUMN, 180)
         self.ok_button.setEnabled(False)
 
     def _write_row(self, row: int, item: dict) -> None:
-        kind = "3D" if int(item.get("dim") or 2) == 3 else "2D"
-        values = [
-            kind,
-            item.get("patient") or "",
-            item.get("modality") or "",
-            item.get("date") or "",
-            item.get("time") or "",
-            item.get("description") or "",
-            item.get("plan_file") or "",
-            item.get("plan_name") or "",
-            item.get("beam_name") or "",
-            item.get("beam_number") or "",
-            item.get("operator") or "",
-            item.get("station") or "",
-            str(len(item.get("files") or [])),
-        ]
-        for column, value in enumerate(values):
+        for column, value in enumerate(row_values(item)):
             self.table.setItem(row, column, QTableWidgetItem(str(value)))
         self._set_phantom_cell(row, item)
 
@@ -545,16 +613,37 @@ class ImportDialog(QDialog):
         if not rows:
             return
         start = len(self._series)
-        self._series.extend(rows)
-        self.table.setRowCount(start + len(rows))
-        for offset, item in enumerate(rows):
-            self._write_row(start + offset, item)
-        self.table.resizeColumnsToContents()
-        self.table.setColumnWidth(_PHANTOM_COLUMN, 180)
-        if start == 0:
+        picked = self._redraw(self._series + list(rows))
+        if start == 0 or not picked:
             self.table.selectRow(0)
         else:
             self._on_selection()
+
+    def _redraw(self, series: list[dict]) -> list[int]:
+        """Show ``series`` in the current sort order. The rows the user picked
+        stay selected while rows move around them. Returns their ids."""
+        picked = [id(self._series[row]) for row in self._selected_indexes()]
+        self._series = self._sorted(series)
+        self.table.blockSignals(True)
+        self.table.selectionModel().blockSignals(True)
+        try:
+            self.table.clearSelection()
+            self.table.setRowCount(len(self._series))
+            for row, item in enumerate(self._series):
+                self._write_row(row, item)
+            self.table.resizeColumnsToContents()
+            self.table.setColumnWidth(_PHANTOM_COLUMN, 180)
+            if picked:
+                mode = self.table.selectionMode()
+                self.table.setSelectionMode(QTableWidget.MultiSelection)
+                for row, item in enumerate(self._series):
+                    if id(item) in picked:
+                        self.table.selectRow(row)
+                self.table.setSelectionMode(mode)
+        finally:
+            self.table.selectionModel().blockSignals(False)
+            self.table.blockSignals(False)
+        return picked
 
     def _on_scan_folder(self, batch, generation: int) -> None:
         if generation != self._scan_gen:
