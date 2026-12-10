@@ -12,7 +12,7 @@ from pylinac_imageqa.dicom_scan import (
     parse_dicom_directory,
     parse_named_child_folders,
 )
-from pylinac_imageqa.parse_cache import parse_cache_file
+from pylinac_imageqa.parse_cache import ParseCache, parse_cache_file
 from pylinac_imageqa.settings import DEFAULT_IMPORT_REGEX
 
 
@@ -347,6 +347,25 @@ def test_unchanged_case_folder_is_not_read_again(tmp_path: Path, monkeypatch):
     assert second[0]["description"] == "inside"
     assert calls == []
     assert stats == {"reused": 1, "read": 0}
+
+
+def test_clearing_the_parse_cache_reads_the_folder_again(tmp_path: Path, monkeypatch):
+    root = tmp_path / "import"
+    _write(
+        root / "26-09-21_12-34-38" / "a.dcm",
+        SeriesInstanceUID="1.2.1",
+        Modality="RTIMAGE",
+        RTImageLabel="inside",
+    )
+    cache = tmp_path / "parse_cache.json"
+    parse_named_child_folders(root, DEFAULT_IMPORT_REGEX, cache_path=cache)
+    assert cache.is_file()
+    assert ParseCache(cache).clear()
+    assert not cache.is_file()
+    calls = _count_reads(monkeypatch)
+    rows = parse_named_child_folders(root, DEFAULT_IMPORT_REGEX, cache_path=cache)
+    assert rows[0]["description"] == "inside"
+    assert "a.dcm" in calls
 
 
 def test_a_new_file_in_a_case_folder_is_parsed(tmp_path: Path, monkeypatch):

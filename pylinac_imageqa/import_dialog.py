@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
@@ -15,6 +19,7 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QTableWidget,
@@ -27,9 +32,9 @@ from .dicom_dump import first_dicom_file
 from .icons import app_icon, set_button_icon
 from .dicom_scan import parse_named_child_folders
 from .dicom_tags import show_dicom_tags
-from .folders import delete_folders, find_empty_folders
+from .folders import delete_folders, delete_import_files, find_empty_folders
 from .match import MatchError, resolve_case
-from .parse_cache import parse_cache_file
+from .parse_cache import ParseCache, parse_cache_file
 from .phantom_memory import (
     PhantomMemory,
     acquisition_signature,
@@ -101,6 +106,18 @@ def sort_series(series: list[dict], column: int, descending: bool) -> list[dict]
 def newest_first(series: list[dict]) -> list[dict]:
     """Sort by acquisition date and time, newest on top; rows without a date go last."""
     return sort_series(series, _DATE_COLUMN, True)
+
+
+def _same_path(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def preview_folder(files: list[str]) -> Path:
+    """Local folder for a labeler project. The source DICOM folder is left unchanged."""
+    digest = hashlib.sha1("\n".join(files).encode("utf-8")).hexdigest()[:16]
+    folder = Path(tempfile.gettempdir()) / "pylinac-imageqa" / "import-preview" / digest
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
 
 class ScanWorker(QThread):
     finished_ok = pyqtSignal(object)
@@ -274,18 +291,23 @@ class ImportDialog(QDialog):
         self.browse_button = QPushButton("Browse…")
         self.remove_empty_button = QPushButton("Remove Empty Folders")
         self.parse_button = QPushButton("Parse")
+        self.clear_cache_button = QPushButton("Clear Parse Cache")
+        self.clear_cache_button.setToolTip("Delete the saved parse for this machine. The next Parse reads every case folder.")
         self.browse_button.clicked.connect(self._browse_folder)
         self.remove_empty_button.clicked.connect(self._remove_empty_folders)
         self.parse_button.clicked.connect(self._parse)
+        self.clear_cache_button.clicked.connect(self._clear_parse_cache)
         set_button_icon(self.browse_button, "folder")
         set_button_icon(self.remove_empty_button, "empty")
         set_button_icon(self.parse_button, "parse")
+        set_button_icon(self.clear_cache_button, "empty")
         folder_row = QHBoxLayout()
         folder_row.addWidget(QLabel("Import folder"))
         folder_row.addWidget(self.folder_edit, 1)
         folder_row.addWidget(self.browse_button)
         folder_row.addWidget(self.remove_empty_button)
         folder_row.addWidget(self.parse_button)
+        folder_row.addWidget(self.clear_cache_button)
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.setTextVisible(False)
@@ -294,8 +316,19 @@ class ImportDialog(QDialog):
         self.tags_button.setEnabled(False)
         self.tags_button.clicked.connect(self._show_dicom_tags)
         set_button_icon(self.tags_button, "tags")
+        self.view_button = QPushButton("View Image")
+        self.view_button.setEnabled(False)
+        self.view_button.clicked.connect(self._view_image)
+        set_button_icon(self.view_button, "view")
+        self.delete_button = QPushButton("Delete Image")
+        self.delete_button.setEnabled(False)
+        self.delete_button.setToolTip("Delete the selected image from the import folder.")
+        self.delete_button.clicked.connect(self._delete_images)
+        set_button_icon(self.delete_button, "remove")
         tags_row = QHBoxLayout()
         tags_row.addWidget(self.tags_button)
+        tags_row.addWidget(self.view_button)
+        tags_row.addWidget(self.delete_button)
         tags_row.addStretch(1)
 
         self.table = QTableWidget(0, 14)
@@ -407,7 +440,11 @@ class ImportDialog(QDialog):
         self.browse_button.setEnabled(not busy)
         self.remove_empty_button.setEnabled(not busy)
         self.parse_button.setEnabled(not busy)
-        self.tags_button.setEnabled(not busy and bool(self._selected_indexes()))
+        self.clear_cache_button.setEnabled(not busy)
+        selected = bool(self._selected_indexes())
+        self.tags_button.setEnabled(not busy and selected)
+        self.view_button.setEnabled(not busy and selected)
+        self.delete_button.setEnabled(not busy and selected)
         if busy:
             self.ok_button.setEnabled(False)
             if wait:
@@ -469,6 +506,76 @@ class ImportDialog(QDialog):
         if int(series.get("dim") or 2) == 3 and len(files) > 1:
             note = f"First image of {len(files)}."
         show_dicom_tags(path, self, note)
+
+    def _view_image(self) -> None:
+        rows = self._selected_indexes()
+        if not rows:
+            self.summary.setText("Select an image to view.")
+            return
+        series = self._series[rows[0]]
+        files = [str(path) for path in (series.get("files") or [])]
+        if not any(Path(path).is_file() for path in files):
+            QMessageBox.information(self, "View Image", "No DICOM file is available for this image.")
+            return
+        dim = 3 if int(series.get("dim") or 2) == 3 else 2
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            if dim == 3:
+                from .viewer_3d import launch_viewer
+            else:
+                from .viewer_2d import launch_viewer
+
+            launch_viewer(self._settings, files, preview_folder(files))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            QMessageBox.critical(self, "View Image", str(exc))
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def _delete_images(self) -> None:
+        rows = self._selected_indexes()
+        if not rows:
+            self.summary.setText("Select an image to delete.")
+            return
+        chosen = [self._series[row] for row in rows]
+        files: list[str] = []
+        labels: list[str] = []
+        for series in chosen:
+            paths = [str(path) for path in (series.get("files") or [])]
+            files.extend(paths)
+            label = str(series.get("description") or series.get("modality") or "image")
+            count = len(paths)
+            labels.append(f"{label} ({count} file)" if count == 1 else f"{label} ({count} files)")
+        if not files:
+            self.summary.setText("The selected image has no files to delete.")
+            return
+        if len(chosen) == 1:
+            question = f"Delete this image from the import folder?\n\n{labels[0]}"
+        else:
+            question = f"Delete {len(chosen)} images ({len(files)} files) from the import folder?\n\n" + "\n".join(labels)
+        answer = QMessageBox.question(self, "Delete Image", question, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            self.summary.setText("Delete canceled.")
+            return
+        removed, errors = delete_import_files(self.folder_path(), files)
+        gone = {os.path.normcase(os.path.abspath(path)) for path in removed}
+        kept = []
+        for series in self._series:
+            series_files = [str(path) for path in (series.get("files") or [])]
+            if series in chosen and series_files and all(_same_path(path) in gone for path in series_files):
+                continue
+            kept.append(series)
+        self._fill_table(kept)
+        if errors:
+            self.summary.setText(f"Deleted {len(removed)} file(s). {errors[0]}")
+            return
+        self.summary.setText(f"Deleted {len(removed)} file(s) from the import folder.")
+
+    def _clear_parse_cache(self) -> None:
+        removed = ParseCache(self._parse_cache_path()).clear()
+        if removed:
+            self.summary.setText("Parse cache cleared. The next Parse reads every case folder.")
+            return
+        self.summary.setText("There is no parse cache for this machine.")
 
     def _parse(self) -> None:
         folder = self.folder_path()
@@ -752,6 +859,8 @@ class ImportDialog(QDialog):
     def _on_selection(self):
         rows = self._selected_indexes()
         self.tags_button.setEnabled(bool(rows))
+        self.view_button.setEnabled(bool(rows))
+        self.delete_button.setEnabled(bool(rows))
         if self._busy:
             ready, _problems = self._resolved(rows) if rows else ([], [])
             self.ok_button.setEnabled(bool(ready))

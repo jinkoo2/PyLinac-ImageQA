@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pylinac_imageqa.folders import delete_folders, find_empty_folders, remove_empty_folders
+from pylinac_imageqa.folders import delete_folders, delete_import_files, find_empty_folders, remove_empty_folders
 
 
 def test_remove_empty_folders_keeps_the_selected_folder_and_files(tmp_path: Path):
@@ -35,6 +35,27 @@ def test_find_empty_folders_lists_them_without_deleting(tmp_path: Path):
     assert names == {"empty", "nested", "nested/empty"}
     assert (tmp_path / "empty").is_dir()
     assert (tmp_path / "nested" / "empty").is_dir()
+
+
+def test_delete_import_files_removes_images_inside_the_folder(tmp_path: Path):
+    root = tmp_path / "import"
+    image = root / "case" / "a.dcm"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"a")
+    other = root / "case" / "b.dcm"
+    other.write_bytes(b"b")
+    outside = tmp_path / "other.dcm"
+    outside.write_bytes(b"no")
+    missing = root / "case" / "gone.dcm"
+
+    removed, errors = delete_import_files(root, [str(image), str(image), str(outside), str(missing)])
+
+    assert not image.exists()
+    assert other.is_file()
+    assert outside.is_file()
+    assert str(image) in removed
+    assert str(missing) in removed
+    assert any("outside" in item for item in errors)
 
 
 def test_delete_folders_skips_a_folder_that_is_not_empty(tmp_path: Path):

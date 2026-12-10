@@ -56,6 +56,15 @@ class ParseCache:
         self._records[key] = record
         self._changed[key] = record
 
+    def clear(self) -> bool:
+        """Delete the saved parse results. The next parse reads every case folder."""
+        self._records = {}
+        self._changed = {}
+        if self.path is None or not self.path.is_file():
+            return False
+        self.path.unlink()
+        return True
+
     def save(self) -> None:
         if self.path is None or not self._changed:
             return

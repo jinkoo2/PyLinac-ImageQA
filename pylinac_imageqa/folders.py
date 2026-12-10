@@ -95,6 +95,49 @@ def delete_folders(paths: list[str]) -> tuple[int, list[str]]:
     return removed, errors
 
 
+def _under_root(root: Path, path: Path) -> bool:
+    root_key = os.path.normcase(os.path.abspath(os.fspath(root)))
+    key = os.path.normcase(os.path.abspath(os.fspath(path)))
+    return key.startswith(root_key + os.sep)
+
+
+def delete_import_files(root: str | Path, files: list[str]) -> tuple[list[str], list[str]]:
+    """Delete image files that live inside ``root``.
+
+    Returns the paths that are gone and any errors. A path outside ``root``, or a
+    link, is reported and left in place. A file that is already missing counts as gone.
+    """
+    base = Path(root)
+    removed: list[str] = []
+    errors: list[str] = []
+    seen: set[str] = set()
+    for name in files:
+        path = Path(name)
+        key = os.path.normcase(os.path.abspath(os.fspath(path)))
+        if key in seen:
+            continue
+        seen.add(key)
+        if not _under_root(base, path):
+            errors.append(f"{path}: outside the import folder")
+            continue
+        if not path.exists():
+            removed.append(str(path))
+            continue
+        if _is_reparse_point(path):
+            errors.append(f"{path}: skipped a link")
+            continue
+        if not path.is_file():
+            errors.append(f"{path}: not a file")
+            continue
+        try:
+            path.unlink()
+        except OSError as exc:
+            errors.append(f"{path}: {exc}")
+            continue
+        removed.append(str(path))
+    return removed, errors
+
+
 def remove_empty_folders(folder: str | Path, progress=None) -> tuple[int, list[str]]:
     """Delete empty directories under ``folder``. The folder itself is kept."""
     found, errors = find_empty_folders(folder, progress=progress)
