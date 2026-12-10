@@ -95,7 +95,9 @@ def machine_import_folder(settings: dict, machine: dict) -> str:
     machine_id = str((machine or {}).get("id") or "").strip()
     if not root or not machine_id:
         return ""
-    return os.path.join(root, machine_id)
+    # Keep the root's separator. os.path.join would insert "/" on Linux and macOS.
+    separator = "\\" if "\\" in root else "/"
+    return root + separator + machine_id
 
 
 def as_bool(value, default: bool = False) -> bool:
