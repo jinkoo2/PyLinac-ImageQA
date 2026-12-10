@@ -124,6 +124,11 @@ def reference_config_path(device_id: str | None = None, phantom: str = ANALYSIS_
     return Path(__file__).resolve().parent.parent / "configs" / f"config.pfcc.truebeamsh.{phantom.lower()}.json"
 
 
+def _is_plain_file_name(name: str) -> bool:
+    """True when ``name`` has no directory part on Windows or on Linux and macOS."""
+    return bool(name) and name not in {".", ".."} and "/" not in name and "\\" not in name
+
+
 def workspace_filename(config: dict) -> str:
     """File name from baseline_case_file. No directory parts."""
     params = config.get("analysis_params") if isinstance(config, dict) else None
@@ -131,7 +136,7 @@ def workspace_filename(config: dict) -> str:
     name = str(raw or "").strip()
     if not name:
         raise ValueError(f"{_WORKSPACE_FILE_KEY} is missing from the phantom config.")
-    if name != Path(name).name:
+    if not _is_plain_file_name(name):
         raise ValueError(f"{_WORKSPACE_FILE_KEY} must be a file name, not a path.")
     return name
 
@@ -236,7 +241,7 @@ def _registration_mask(workspace: Path, document: dict, shape: tuple[int, int]) 
     if not isinstance(layer, dict) or not layer.get("file"):
         return None
     name = str(layer["file"])
-    if name != Path(name).name:
+    if not _is_plain_file_name(name):
         raise ValueError(f"The {REGISTRATION_LAYER} segmentation file must be a file name, not a path.")
     path = Path(str(workspace) + ".data") / name
     if not path.is_file():
@@ -258,7 +263,7 @@ def _point_masks(workspace: Path, document: dict, shape: tuple[int, int], names)
         if not isinstance(layer, dict) or not layer.get("file"):
             continue
         file_name = str(layer["file"])
-        if file_name != Path(file_name).name:
+        if not _is_plain_file_name(file_name):
             raise ValueError(f"The {name} segmentation file must be a file name, not a path.")
         path = Path(str(workspace) + ".data") / file_name
         if not path.is_file():
