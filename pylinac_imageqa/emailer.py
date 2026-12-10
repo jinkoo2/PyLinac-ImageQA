@@ -80,6 +80,117 @@ def send_message(
         smtp.quit()
 
 
+def _unknown_message(series: dict, settings: dict, device_name: str, analyzed_as: str) -> str:
+    kind = "3D" if int(series.get("dim") or 2) == 3 else "2D"
+    files = series.get("files") or []
+    rows = (
+        ("Institution", str(settings.get("Institution") or "")),
+        ("Machine", device_name),
+        ("Kind", kind),
+        ("Patient", str(series.get("patient") or "")),
+        ("Date", str(series.get("date") or "")),
+        ("Time", str(series.get("time") or "")),
+        ("Description", str(series.get("description") or "")),
+        ("Modality", str(series.get("modality") or "")),
+        ("Plan", str(series.get("plan_name") or "")),
+        ("Beam", str(series.get("beam_name") or "")),
+        ("Beam number", str(series.get("beam_number") or "")),
+        ("Station", str(series.get("station") or "")),
+        ("Files", str(len(files))),
+        ("Folder", str(series.get("source_folder") or "")),
+    )
+    detail = "".join(
+        f"<tr><td>{html.escape(label)}</td><td>{html.escape(value) or '—'}</td></tr>" for label, value in rows
+    )
+    if analyzed_as:
+        outcome = (
+            f"Automatic analysis will use {html.escape(analyzed_as)} "
+            "because the image description matched that phantom."
+        )
+    else:
+        outcome = (
+            "The image was not imported. Choose its phantom in Import DICOM Images "
+            "so the next acquisition of this setup is recognized."
+        )
+    return (
+        "<html><body>"
+        "<p>This image has no saved phantom in phantom_selections.json.</p>"
+        f"<p>{outcome}</p>"
+        f"<table>{detail}</table>"
+        "</body></html>"
+    )
+
+
+def send_unknown_image(series: dict, settings: dict, device: str, device_name: str, analyzed_as: str = "") -> ReportEmail:
+    """Tell the machine's users that this image is not in phantom_selections.json."""
+    recipients = report_recipients(settings, device)
+    if not recipients:
+        return ReportEmail(reason="No users have this machine under My Machines.")
+    mail = settings.get("Email") if isinstance(settings.get("Email"), dict) else {}
+    if not str(mail.get("from_user") or "").strip() or not str(mail.get("host") or "").strip():
+        return ReportEmail(reason="SMTP from address and host are not set.")
+    when = str(series.get("date") or "")
+    kind = "3D" if int(series.get("dim") or 2) == 3 else "2D"
+    subject = " ".join(part for part in ("ImageQA", "unknown", kind, "image", device_name, when) if part)
+    try:
+        send_message(
+            settings,
+            recipients,
+            subject,
+            _unknown_message(series, settings, device_name, analyzed_as),
+        )
+    except Exception as exc:
+        logger.warning("unknown-image email failed", exc_info=True)
+        return ReportEmail(reason=str(exc))
+    logger.info("emailed unknown image to %s", ", ".join(recipients))
+    return ReportEmail(sent=recipients)
+
+
+def send_processing_error(
+    settings: dict,
+    device: str,
+    device_name: str,
+    message: str,
+    *,
+    phantom: str = "",
+    when: str = "",
+    folder: str = "",
+    source: str = "",
+) -> ReportEmail:
+    """Tell the machine's users that automatic processing failed."""
+    recipients = report_recipients(settings, device)
+    if not recipients:
+        return ReportEmail(reason="No users have this machine under My Machines.")
+    mail = settings.get("Email") if isinstance(settings.get("Email"), dict) else {}
+    if not str(mail.get("from_user") or "").strip() or not str(mail.get("host") or "").strip():
+        return ReportEmail(reason="SMTP from address and host are not set.")
+    subject = " ".join(part for part in ("ImageQA", "error", device_name, phantom, when) if part)
+    rows = (
+        ("Machine", device_name),
+        ("Phantom", phantom),
+        ("Date", when),
+        ("Case folder", folder),
+        ("Source folder", source),
+    )
+    detail = "".join(
+        f"<tr><td>{html.escape(label)}</td><td>{html.escape(value) or '—'}</td></tr>" for label, value in rows
+    )
+    body = (
+        "<html><body>"
+        "<p>Automatic processing failed.</p>"
+        f"<p>{html.escape(message)}</p>"
+        f"<table>{detail}</table>"
+        "</body></html>"
+    )
+    try:
+        send_message(settings, recipients, subject, body)
+    except Exception as exc:
+        logger.warning("processing-error email failed", exc_info=True)
+        return ReportEmail(reason=str(exc))
+    logger.info("emailed processing error to %s", ", ".join(recipients))
+    return ReportEmail(sent=recipients)
+
+
 def send_analysis_report(case: ImageCase | None, settings: dict) -> ReportEmail:
     """Send result.pdf to users who have this machine in My Machines."""
     if case is None or case.folder is None:

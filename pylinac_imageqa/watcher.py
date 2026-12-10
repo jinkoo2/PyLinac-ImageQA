@@ -5,14 +5,21 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import time
 from pathlib import Path
 
 from .cases import ImageCase, case_output_dir, files_indicate_analyzed, store_imported_case
-from .dicom_scan import load_plan_index, parse_dicom_directory
+from .dicom_scan import is_image_series, load_plan_index, parse_dicom_directory
 from .match import MatchError, resolve_case
-from .settings import canonical_phantom_id, load_settings, output_dir, project_root
+from .phantom_memory import PhantomMemory, read_selection_file, selection_file
+from .settings import (
+    canonical_phantom_id,
+    compile_import_patterns,
+    load_settings,
+    machine_import_folder,
+    output_dir,
+    project_root,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,11 +52,14 @@ def load_watch_state(path: Path | None = None) -> dict:
     if not isinstance(data, dict):
         return {"seeded": [], "done": [], "pending": {}}
     pending = data.get("pending") if isinstance(data.get("pending"), dict) else {}
-    return {
+    loaded = {
         "seeded": [str(item) for item in (data.get("seeded") or [])],
         "done": [str(item) for item in (data.get("done") or [])],
         "pending": {str(key): int(value) for key, value in pending.items()},
     }
+    if isinstance(data.get("present"), list):
+        loaded["present"] = [str(item) for item in data["present"]]
+    return loaded
 
 
 def save_watch_state(state: dict, path: Path | None = None) -> None:
@@ -58,32 +68,31 @@ def save_watch_state(state: dict, path: Path | None = None) -> None:
     file.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
 
-def watched_roots(settings: dict) -> list[tuple[Path, str]]:
+def watched_roots(settings: dict) -> list[tuple[Path, str | list[str]]]:
     """Import folders for machines whose watch switch is on. One entry per folder."""
-    found: list[tuple[Path, str]] = []
+    found: list[tuple[Path, str | list[str]]] = []
     seen: set[str] = set()
     for machine in settings.get("Machines") or []:
         if not isinstance(machine, dict) or not machine.get("watch"):
             continue
-        folder = str(machine.get("import_base_folder") or "").strip()
+        folder = machine_import_folder(settings, machine)
         if not folder:
             continue
         key = _root_key(Path(folder))
         if key in seen:
             continue
         seen.add(key)
-        pattern = str(machine.get("import_folder_regex") or "").strip()
-        found.append((Path(folder), pattern))
+        found.append((Path(folder), machine.get("import_folder_regex") or []))
     return found
 
 
-def matching_children(root: Path, pattern: str) -> list[Path]:
+def matching_children(root: Path, pattern: str | list[str]) -> list[Path]:
     if not root.is_dir():
         return []
-    try:
-        regex = re.compile(pattern)
-    except re.error:
-        logger.warning("import folder pattern is not valid: %s", pattern)
+    compiled, errors = compile_import_patterns(pattern)
+    for message in errors:
+        logger.warning("import folder pattern is not valid: %s", message)
+    if not compiled:
         return []
     children = []
     try:
@@ -92,7 +101,7 @@ def matching_children(root: Path, pattern: str) -> list[Path]:
         logger.warning("could not list %s: %s", root, exc)
         return []
     for path in entries:
-        if path.is_dir() and regex.fullmatch(path.name):
+        if path.is_dir() and any(regex.fullmatch(path.name) for regex in compiled):
             children.append(path)
     children.sort(key=lambda item: item.name)
     return children
@@ -143,8 +152,27 @@ def machine_watch_enabled(settings: dict, device: str) -> bool:
     return False
 
 
+def _saved_phantom(series: dict, settings: dict) -> str:
+    """Phantom recorded for this acquisition setup, when it still applies to this image."""
+    folder = output_dir(settings)
+    path = selection_file(folder if str(folder) else project_root())
+    recorded = PhantomMemory(read_selection_file(path)).phantom_for(series)
+    if not recorded:
+        return ""
+    dim = 3 if int(series.get("dim") or 2) == 3 else 2
+    valid = {
+        str(item.get("id") or "")
+        for item in (settings.get("Phantoms") or [])
+        if int(item.get("dim") or 2) == dim and item.get("id")
+    }
+    return recorded if recorded in valid else ""
+
+
 def plan_series(series: dict, settings: dict) -> tuple[ImageCase | None, str]:
     """Decide whether this parsed series should be imported and analyzed."""
+    series = dict(series)
+    if not str(series.get("phantom") or ""):
+        series["phantom"] = _saved_phantom(series, settings)
     try:
         case = resolve_case(series, settings)
     except MatchError as exc:
@@ -159,9 +187,6 @@ def plan_series(series: dict, settings: dict) -> tuple[ImageCase | None, str]:
     destination = output_dir(settings)
     if not str(destination):
         return None, "Output folder is not set."
-    folder = case_output_dir(destination, case)
-    if files_indicate_analyzed(folder):
-        return None, f"Already analyzed in {folder.name}."
     return case, ""
 
 
@@ -176,6 +201,100 @@ def parse_case_folder(child: Path) -> list[dict]:
     )
 
 
+def notify_unknown_image(series: dict, settings: dict, *, analyzed_as: str = "", skipped_reason: str = "") -> None:
+    """Email the machine's users when an acquired image is not in phantom_selections.json.
+
+    Plans, structure sets, dose, and non-DICOM files are not mailed.
+    """
+    if not is_image_series(series):
+        return
+    if _saved_phantom(series, settings):
+        return
+    if "Already analyzed" in skipped_reason:
+        return
+    from .emailer import send_unknown_image
+
+    try:
+        identified = resolve_case(dict(series, phantom=""), settings)
+    except MatchError as exc:
+        logger.info("unknown image not emailed: %s", exc)
+        return
+    if not machine_watch_enabled(settings, identified.device):
+        return
+    try:
+        mailed = send_unknown_image(
+            series,
+            settings,
+            identified.device,
+            identified.device_name or identified.device,
+            analyzed_as=analyzed_as,
+        )
+    except Exception:
+        logger.exception("unknown-image email failed")
+        return
+    if mailed.reason:
+        logger.info("unknown-image email skipped: %s", mailed.reason)
+
+
+def _machine_for_import_folder(child: Path, settings: dict) -> tuple[str, str]:
+    name = child.parent.name
+    for machine in settings.get("Machines") or []:
+        if not isinstance(machine, dict):
+            continue
+        machine_id = str(machine.get("id") or "")
+        if machine_id.casefold() == name.casefold():
+            return machine_id, str(machine.get("name") or machine_id)
+    return "", ""
+
+
+def notify_processing_error(
+    settings: dict,
+    device: str,
+    device_name: str,
+    message: str,
+    *,
+    phantom: str = "",
+    when: str = "",
+    folder: str = "",
+    source: str = "",
+) -> None:
+    """Email the machine's users. A missing address or mail server is only logged."""
+    if not device:
+        logger.info("processing error not emailed: machine was not identified")
+        return
+    from .emailer import send_processing_error
+
+    try:
+        mailed = send_processing_error(
+            settings,
+            device,
+            device_name,
+            message,
+            phantom=phantom,
+            when=when,
+            folder=folder,
+            source=source,
+        )
+    except Exception:
+        logger.exception("processing-error email failed")
+        return
+    if mailed.reason:
+        logger.info("processing-error email skipped: %s", mailed.reason)
+
+
+def _notify_case_error(case: ImageCase, settings: dict, message: str) -> None:
+    notify_processing_error(
+        settings,
+        case.device,
+        case.device_name or case.device,
+        message,
+        phantom=case.phantom,
+        when=case.performed_date,
+        folder="" if case.folder is None else str(case.folder),
+        source=case.source_folder,
+    )
+
+
 def process_import_folder(child: Path, settings: dict) -> None:
     """Import each ready series in one new case folder, then analyze and push it."""
     from .analysis import run_case
@@ -183,33 +302,65 @@ def process_import_folder(child: Path, settings: dict) -> None:
     from .docuforms import submit_case
     from .emailer import send_analysis_report
 
-    series_list = parse_case_folder(child)
+    try:
+        series_list = parse_case_folder(child)
+    except Exception as exc:
+        logger.exception("failed reading %s", child)
+        device, device_name = _machine_for_import_folder(child, settings)
+        notify_processing_error(settings, device, device_name, str(exc), source=str(child))
+        return
     if not series_list:
         logger.info("no DICOM files in %s", child)
         return
     destination = output_dir(settings)
     for series in series_list:
         series["source_folder"] = str(child)
+        saved = _saved_phantom(series, settings)
         case, reason = plan_series(series, settings)
+        rerun = (
+            case is not None
+            and bool(str(destination))
+            and files_indicate_analyzed(case_output_dir(destination, case))
+        )
+        if not saved and not rerun:
+            notify_unknown_image(
+                series,
+                settings,
+                analyzed_as="" if case is None else case.phantom,
+                skipped_reason="" if case is not None else reason,
+            )
         if case is None:
             logger.info("skip %s: %s", child.name, reason)
             continue
-        logger.info("importing %s %s from %s", case.device, case.phantom, child.name)
-        store_imported_case(case, destination)
+        action = "rerunning" if rerun else "importing"
+        logger.info("%s %s %s from %s", action, case.device, case.phantom, child.name)
+        try:
+            store_imported_case(case, destination)
+        except Exception as exc:
+            logger.exception("import failed for %s", child.name)
+            _notify_case_error(case, settings, str(exc))
+            continue
         try:
             remember_case(case, destination)
         except OSError:
             logger.warning("could not update the case index for %s", case.folder, exc_info=True)
-        run_case(case, settings, logger.info)
+        try:
+            run_case(case, settings, logger.info)
+        except Exception as exc:
+            logger.exception("analysis failed for %s", case.folder)
+            _notify_case_error(case, settings, str(exc))
+            continue
         try:
             submit_case(case, settings)
             logger.info("pushed %s to DocuForms", case.folder)
-        except Exception:
+        except Exception as exc:
             logger.exception("DocuForms push failed for %s", case.folder)
+            _notify_case_error(case, settings, str(exc))
         try:
             mailed = send_analysis_report(case, settings)
-        except Exception:
+        except Exception as exc:
             logger.exception("report email failed for %s", case.folder)
+            _notify_case_error(case, settings, str(exc))
         else:
             if mailed.reason:
                 logger.info("report email skipped for %s: %s", case.folder, mailed.reason)
@@ -225,24 +376,55 @@ def scan_once(settings: dict, state: dict, process=None) -> list[Path]:
     seeded = set(state.get("seeded") or [])
     done = set(state.get("done") or [])
     pending = dict(state.get("pending") or {})
+    had_present = "present" in state
+    last_present = set(state.get("present") or [])
+    current_present: list[str] = []
     for root, pattern in watched_roots(settings):
         key = _root_key(root)
         if not root.is_dir():
             logger.warning("import folder is not available: %s", root)
             continue
         children = matching_children(root, pattern)
+        names = {child.name for child in children}
+        prefix = key + "|"
+        if key in seeded:
+            for token in list(done):
+                if not token.startswith(prefix):
+                    continue
+                name = token[len(prefix):]
+                if name not in names:
+                    done.discard(token)
+                    pending.pop(token, None)
+                    logger.info("%s is no longer in %s", name, root)
         if key not in seeded:
             for child in children:
-                done.add(_folder_key(root, child.name))
+                token = _folder_key(root, child.name)
+                done.add(token)
+                current_present.append(token)
             seeded.add(key)
             logger.info("seeded %s existing folder(s) in %s", len(children), root)
             continue
         for child in children:
             token = _folder_key(root, child.name)
-            if token in done:
+            current_present.append(token)
+            returned = had_present and token in done and token not in last_present
+            if token in done and not returned:
                 continue
+            if returned:
+                done.discard(token)
             count = _file_count(child)
-            if pending.get(token) == count and count > 0:
+            previous = pending.get(token)
+            if previous is None:
+                again = " again" if returned else ""
+                logger.info(
+                    "found %s%s (%s files); waiting until the file count settles",
+                    child.name,
+                    again,
+                    count,
+                )
+            elif previous != count:
+                logger.info("%s now has %s files; waiting until the file count settles", child.name, count)
+            if previous == count and count > 0:
                 try:
                     runner(child, settings)
                 except Exception:
@@ -255,7 +437,27 @@ def scan_once(settings: dict, state: dict, process=None) -> list[Path]:
     state["seeded"] = sorted(seeded)
     state["done"] = sorted(done)
     state["pending"] = pending
+    state["present"] = sorted(current_present)
     return handled
+
+
+def log_watched_folders(settings: dict) -> None:
+    """Log each watched import folder and the case folders directly inside it."""
+    roots = watched_roots(settings)
+    if not roots:
+        logger.info("no machine has Watch turned on")
+        return
+    for root, pattern in roots:
+        logger.info("watching %s", root)
+        if not root.is_dir():
+            logger.warning("import folder is not available: %s", root)
+            continue
+        children = matching_children(root, pattern)
+        if not children:
+            logger.info("no case folders in %s", root)
+            continue
+        for child in children:
+            logger.info("case folder %s", child.name)
 
 
 def watch(settings: dict | None = None, *, once: bool = False, state_path: Path | None = None, process=None) -> None:
@@ -264,6 +466,7 @@ def watch(settings: dict | None = None, *, once: bool = False, state_path: Path 
     path = Path(state_path) if state_path else watch_state_path()
     state = load_watch_state(path)
     logger.info("watching import folders (poll %ss)", poll_sec(data))
+    log_watched_folders(data)
     while True:
         scan_once(data, state, process=process)
         save_watch_state(state, path)

@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 DEFAULT_IMPORT_REGEX = (
     r"^\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])_([01]\d|2[0-3])-[0-5]\d-[0-5]\d$"
 )
-TBSH_IMPORT_FOLDER = r"\\varianfs\VA_TRANSFER\QA\TBSH_QA"
-TB_MONTHLY_IMPORT_FOLDER = r"\\varianfs\VA_TRANSFER\QA\TB_Monthly"
-EDGE_MONTHLY_IMPORT_FOLDER = r"\\varianfs\VA_TRANSFER\QA\Edge Monthly"
+STAMP_IMPORT_REGEX = (
+    r"^\d{4}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])_([01]\d|2[0-3])[0-5]\d[0-5]\d$"
+)
+DEFAULT_IMPORT_PATTERNS = [DEFAULT_IMPORT_REGEX, STAMP_IMPORT_REGEX]
 DEFAULT_DOCUFORMS_URL = "https://roweb3.uhmc.sbuh.stonybrook.edu:9001"
 DEFAULT_IMAGE_LABELER_3D = r"D:\MachineQA\tools\ImageLabeler3D-windows-x64\ImageLabeler3D.exe"
 DEFAULT_IMAGE_LABELER_2D = r"D:\MachineQA\tools\ImageLabeler2D-windows-x64\ImageLabeler2D.exe"
@@ -62,13 +64,38 @@ def sample_path() -> Path:
     return project_root() / "settings.sample.json"
 
 
-def default_import_folder(machine_id: str) -> str:
-    key = str(machine_id or "").lower()
-    if key == "truebeamsh":
-        return TBSH_IMPORT_FOLDER
-    if key == "edge":
-        return EDGE_MONTHLY_IMPORT_FOLDER
-    return TB_MONTHLY_IMPORT_FOLDER
+def import_patterns(value) -> list[str]:
+    """Folder-name patterns for one machine. A string or a list of strings."""
+    if isinstance(value, str):
+        items = value.splitlines()
+    elif isinstance(value, list):
+        items = []
+        for item in value:
+            items.extend(str(item or "").splitlines())
+    else:
+        items = []
+    return [item.strip() for item in items if str(item).strip()]
+
+
+def compile_import_patterns(value) -> tuple[list[re.Pattern], list[str]]:
+    """Compiled patterns, and any patterns that are not valid regular expressions."""
+    compiled: list[re.Pattern] = []
+    errors: list[str] = []
+    for text in import_patterns(value):
+        try:
+            compiled.append(re.compile(text))
+        except re.error as exc:
+            errors.append(f"{text}: {exc}")
+    return compiled, errors
+
+
+def machine_import_folder(settings: dict, machine: dict) -> str:
+    """Folder parsed and imported for one machine: ``{import_root_folder}/{machine id}``."""
+    root = str((settings or {}).get("import_root_folder") or "").strip().rstrip("\\/")
+    machine_id = str((machine or {}).get("id") or "").strip()
+    if not root or not machine_id:
+        return ""
+    return os.path.join(root, machine_id)
 
 
 def as_bool(value, default: bool = False) -> bool:
@@ -174,15 +201,13 @@ def normalize(data: dict | None) -> dict:
                 "site": str(item.get("site") or "").strip(),
                 "serial": str(item.get("serial") or "").strip(),
                 "station_names": _string_list(item.get("station_names")),
-                "import_base_folder": str(
-                    item.get("import_base_folder") or default_import_folder(machine_id)
-                ).strip(),
-                "import_folder_regex": str(item.get("import_folder_regex") or DEFAULT_IMPORT_REGEX).strip(),
+                "import_folder_regex": import_patterns(item.get("import_folder_regex")) or list(DEFAULT_IMPORT_PATTERNS),
                 "watch": as_bool(item.get("watch"), False),
                 "auto_process": _auto_process_list(item.get("auto_process"), phantom_ids),
             }
         )
     raw["Institution"] = str(raw.get("Institution") or "").strip()
+    raw["import_root_folder"] = str(raw.get("import_root_folder") or "").strip()
     raw["OutputFolder"] = str(raw.get("OutputFolder") or "").strip()
     raw["ConfigFolder"] = str(raw.get("ConfigFolder") or "").strip()
     raw["UsersFolder"] = str(raw.get("UsersFolder") or "").strip()
@@ -238,6 +263,7 @@ def save_settings(data: dict, path: Path | None = None) -> None:
         existing = read_settings_json(path)
     cleaned = normalize(data)
     existing["Institution"] = cleaned["Institution"]
+    existing["import_root_folder"] = cleaned["import_root_folder"]
     existing["OutputFolder"] = cleaned["OutputFolder"]
     existing["ConfigFolder"] = cleaned["ConfigFolder"]
     existing["UsersFolder"] = cleaned["UsersFolder"]

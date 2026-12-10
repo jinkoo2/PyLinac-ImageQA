@@ -10,6 +10,7 @@ from pathlib import Path
 import pydicom
 
 from .parse_cache import ParseCache
+from .settings import compile_import_patterns
 
 _SKIP_SUFFIXES = {
     ".jpg",
@@ -39,6 +40,28 @@ _SKIP_SUFFIXES = {
 
 # Structure sets, plans, and registrations are not images.
 _NOT_AN_IMAGE = {"RTSTRUCT", "RTPLAN", "REG", "PR", "SR", "KO", "DOC"}
+_NONIMAGE_PREFIXES = ("RS.", "RP.", "RD.")
+
+
+def is_image_series(series: dict) -> bool:
+    """True for an acquired 2D or 3D image.
+
+    RT plans (RP), structure sets (RS), dose (RD), and non-DICOM files are not images.
+    """
+    modality = str((series or {}).get("modality") or "").strip().upper()
+    if not modality or modality in _NOT_AN_IMAGE or modality == "RTDOSE":
+        return False
+    files = [Path(str(path)) for path in ((series or {}).get("files") or [])]
+    if files and all(_nonimage_file(path) for path in files):
+        return False
+    return True
+
+
+def _nonimage_file(path: Path) -> bool:
+    name = path.name.upper()
+    if name.startswith(_NONIMAGE_PREFIXES):
+        return True
+    return path.suffix.lower() in _SKIP_SUFFIXES
 
 
 def image_dim(file_count: int, number_of_frames: int, modality: str = "") -> int:
@@ -247,7 +270,7 @@ def _created(path: Path) -> float:
 
 def parse_named_child_folders(
     folder: str | Path,
-    pattern: str,
+    pattern: str | list[str],
     progress=None,
     cache_path: str | Path | None = None,
     stats: dict | None = None,
@@ -255,18 +278,23 @@ def parse_named_child_folders(
 ) -> list[dict]:
     """Parse DICOM files in direct child folders whose names match ``pattern``.
 
-    Files in the selected folder itself, and folders nested deeper than those children, are skipped.
-    A folder whose file names match the saved parse is not read again.
+    ``pattern`` is one regular expression or a list of them. A folder matches when
+    its name matches any pattern. Files in the selected folder itself, and folders
+    nested deeper than those children, are skipped. A folder whose file names match
+    the saved parse is not read again.
     """
     root = Path(folder)
     if not root.is_dir():
         return []
-    try:
-        regex = re.compile(pattern)
-    except re.error as exc:
-        raise ValueError(f"Import folder pattern is not valid: {exc}") from exc
+    compiled, errors = compile_import_patterns(pattern)
+    if errors:
+        raise ValueError("Import folder pattern is not valid: " + "; ".join(errors))
     children = sorted(
-        (path for path in root.iterdir() if path.is_dir() and regex.fullmatch(path.name)),
+        (
+            path
+            for path in root.iterdir()
+            if path.is_dir() and any(regex.fullmatch(path.name) for regex in compiled)
+        ),
         key=case_folder_time,
         reverse=True,
     )

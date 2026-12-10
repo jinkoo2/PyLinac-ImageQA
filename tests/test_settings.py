@@ -1,31 +1,68 @@
 import json
+import re
 
 import pytest
 
 from pylinac_imageqa.settings import (
-    EDGE_MONTHLY_IMPORT_FOLDER,
+    STAMP_IMPORT_REGEX,
     SettingsError,
-    TBSH_IMPORT_FOLDER,
     load_settings,
+    machine_import_folder,
     normalize,
 )
+from pylinac_imageqa.watcher import matching_children
 
 
-def test_import_folders_default_by_machine():
+def test_import_folder_is_the_root_plus_the_machine_id():
     data = normalize(
         {
+            "import_root_folder": r"\\varianfs\VA_TRANSFER\QA\3.ImagingQA\\",
             "Machines": [
-                {"id": "TruebeamSH", "site": "PFCC"},
+                {
+                    "id": "TruebeamSH",
+                    "site": "PFCC",
+                    "import_base_folder": r"\\varianfs\VA_TRANSFER\QA\TBSH_QA",
+                },
                 {"id": "Edge", "site": "SBUH"},
-            ]
+            ],
         }
     )
     by_id = {machine["id"]: machine for machine in data["Machines"]}
 
-    assert by_id["TruebeamSH"]["import_base_folder"] == TBSH_IMPORT_FOLDER
-    assert by_id["Edge"]["import_base_folder"] == EDGE_MONTHLY_IMPORT_FOLDER
-    assert "\\d{2}" in by_id["Edge"]["import_folder_regex"]
+    assert "import_base_folder" not in by_id["TruebeamSH"]
+    assert "import_base_folder" not in by_id["Edge"]
+    assert machine_import_folder(data, by_id["TruebeamSH"]) == (
+        r"\\varianfs\VA_TRANSFER\QA\3.ImagingQA\TruebeamSH"
+    )
+    assert machine_import_folder(data, by_id["Edge"]) == r"\\varianfs\VA_TRANSFER\QA\3.ImagingQA\Edge"
+    assert machine_import_folder({"import_root_folder": ""}, by_id["Edge"]) == ""
+    assert any("\\d{2}" in pattern for pattern in by_id["Edge"]["import_folder_regex"])
+    assert STAMP_IMPORT_REGEX in by_id["Edge"]["import_folder_regex"]
+    assert re.fullmatch(STAMP_IMPORT_REGEX, "20261210_121900")
     assert data["ConfigFolder"] == ""
+
+
+def test_a_machine_can_match_any_of_several_folder_patterns(tmp_path):
+    data = normalize(
+        {
+            "Machines": [
+                {
+                    "id": "Truebeam",
+                    "site": "SBUH",
+                    "import_folder_regex": ["^QA_.*$", r"^\d{2}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$"],
+                }
+            ]
+        }
+    )
+    patterns = data["Machines"][0]["import_folder_regex"]
+    assert patterns == ["^QA_.*$", r"^\d{2}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$"]
+    (tmp_path / "QA_monthly").mkdir()
+    (tmp_path / "26-12-10_12-00-00").mkdir()
+    (tmp_path / "notes").mkdir()
+
+    names = [path.name for path in matching_children(tmp_path, patterns)]
+
+    assert names == ["26-12-10_12-00-00", "QA_monthly"]
 
 
 def test_invalid_settings_json_reports_the_line(tmp_path):

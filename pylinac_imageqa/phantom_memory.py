@@ -17,7 +17,6 @@ _FIELDS = (
     "dim",
     "patient",
     "modality",
-    "plan_file",
     "plan_name",
     "beam_name",
     "beam_number",
@@ -27,13 +26,16 @@ _FIELDS = (
 
 
 def acquisition_signature(series: dict) -> str:
-    """Stable text for one acquisition setup. Date, time, description, and operator are omitted."""
+    """Stable text for one acquisition setup.
+
+    Date, time, description, operator, and the plan file name are omitted.
+    Renaming the plan file does not change the setup.
+    """
     kind = "3" if int(series.get("dim") or 2) == 3 else "2"
     parts = [
         kind,
         series.get("patient") or "",
         series.get("modality") or "",
-        series.get("plan_file") or "",
         series.get("plan_name") or "",
         series.get("beam_name") or "",
         series.get("beam_number") or "",
@@ -79,13 +81,12 @@ def _fields_from_parts(parts: list[str]) -> dict | None:
     """
     if len(parts) < len(_FIELDS) or not str(parts[-1]).isdigit():
         return None
-    beam_name = "\n".join(parts[5:-3])
+    beam_name = "\n".join(parts[4:-3])
     values = {
         "dim": parts[0],
         "patient": parts[1],
         "modality": parts[2],
-        "plan_file": parts[3],
-        "plan_name": parts[4],
+        "plan_name": parts[3],
         "beam_name": beam_name,
         "beam_number": parts[-3],
         "station": parts[-2],

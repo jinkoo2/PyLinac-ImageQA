@@ -42,7 +42,7 @@ from .phantom_memory import (
     remember_in_file,
     selection_file,
 )
-from .settings import output_dir, project_root
+from .settings import import_patterns, output_dir, project_root
 
 _PHANTOM_COLUMN = 13
 
@@ -125,7 +125,7 @@ class ScanWorker(QThread):
     failed = pyqtSignal(str)
     progress = pyqtSignal(int)
 
-    def __init__(self, folder: str, folder_regex: str, cache_path: str = "", parent=None):
+    def __init__(self, folder: str, folder_regex: str | list[str], cache_path: str = "", parent=None):
         super().__init__(parent)
         self.folder = folder
         self.folder_regex = folder_regex
@@ -255,7 +255,7 @@ class ImportDialog(QDialog):
         self,
         settings: dict,
         folder: str = "",
-        folder_regex: str = "",
+        folder_regex: str | list[str] = "",
         machine_id: str = "",
         parent=None,
     ):
@@ -282,7 +282,7 @@ class ImportDialog(QDialog):
         self.selected_rows: list[dict] = []
         self.imported_cases: list = []
         self.import_problems: list[str] = []
-        self._folder_regex = folder_regex
+        self._folder_regex = tuple(import_patterns(folder_regex))
         self._machine_id = str(machine_id or "")
         self._allow_close = False
         self._importing = False
@@ -399,9 +399,9 @@ class ImportDialog(QDialog):
     def folder_path(self) -> str:
         return self.folder_edit.text().strip()
 
-    def set_import_source(self, folder: str, folder_regex: str, machine_id: str = "") -> None:
+    def set_import_source(self, folder: str, folder_regex: str | list[str], machine_id: str = "") -> None:
         folder = str(folder or "").strip()
-        regex = str(folder_regex or "")
+        regex = tuple(import_patterns(folder_regex))
         self._machine_id = str(machine_id or "")
         if folder == self.folder_path() and regex == self._folder_regex:
             return

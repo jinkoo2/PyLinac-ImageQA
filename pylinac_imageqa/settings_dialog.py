@@ -40,7 +40,7 @@ from .analysis import (
     write_phantom_config,
 )
 from .icons import app_icon, set_button_icon
-from .settings import DEFAULT_IMPORT_REGEX, as_bool, save_settings
+from .settings import DEFAULT_IMPORT_PATTERNS, as_bool, import_patterns, save_settings
 from .watch_service import (
     FROZEN_APP_PARAMETERS,
     SOURCE_APP_PARAMETERS,
@@ -53,9 +53,8 @@ from .watch_service import (
     is_windows,
 )
 
-_IMPORT_FOLDER_COLUMN = 5
-_IMPORT_REGEX_COLUMN = 6
-_WATCH_COLUMN = 7
+_IMPORT_REGEX_COLUMN = 5
+_WATCH_COLUMN = 6
 
 _PARAM_LABELS = {
     "hu_tolerance": "HU tolerance",
@@ -303,6 +302,10 @@ class SettingsDialog(QDialog):
         self._phantom_combo_index = 0
 
         self.institution = QLineEdit(str(settings.get("Institution") or ""))
+        self.import_root = QLineEdit(str(settings.get("import_root_folder") or ""))
+        import_browse = QPushButton("Browse…")
+        import_browse.clicked.connect(self._browse_import_root)
+        set_button_icon(import_browse, "folder")
         self.output = QLineEdit(str(settings.get("OutputFolder") or ""))
         output_browse = QPushButton("Browse…")
         output_browse.clicked.connect(self._browse_output)
@@ -318,7 +321,7 @@ class SettingsDialog(QDialog):
         users_browse.clicked.connect(self._browse_users_folder)
         set_button_icon(users_browse, "folder")
 
-        self.table = QTableWidget(0, 8)
+        self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
             [
                 "Id",
@@ -326,7 +329,6 @@ class SettingsDialog(QDialog):
                 "Site",
                 "Serial",
                 "Station names",
-                "Import folder",
                 "Folder pattern",
                 "Watch",
             ]
@@ -335,19 +337,15 @@ class SettingsDialog(QDialog):
         self.table.setSelectionMode(QTableWidget.SingleSelection)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Interactive)
-        header.setSectionResizeMode(_IMPORT_FOLDER_COLUMN, QHeaderView.Stretch)
         header.setSectionResizeMode(_IMPORT_REGEX_COLUMN, QHeaderView.Stretch)
         for machine in settings.get("Machines") or []:
             self._add_row(machine)
         add_row = QPushButton("Add machine")
         remove_row = QPushButton("Remove machine")
-        browse_import = QPushButton("Browse import folder")
         add_row.clicked.connect(lambda: self._add_row({}))
         remove_row.clicked.connect(self._remove_row)
-        browse_import.clicked.connect(self._browse_import_folder)
         set_button_icon(add_row, "add")
         set_button_icon(remove_row, "remove")
-        set_button_icon(browse_import, "folder")
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._save)
@@ -363,7 +361,11 @@ class SettingsDialog(QDialog):
         users_row = QHBoxLayout()
         users_row.addWidget(self.users_folder, 1)
         users_row.addWidget(users_browse)
+        import_row = QHBoxLayout()
+        import_row.addWidget(self.import_root, 1)
+        import_row.addWidget(import_browse)
         form.addRow("Institution", self.institution)
+        form.addRow("Import root folder", import_row)
         form.addRow("Output folder", output_row)
         form.addRow("Config folder", config_row)
         form.addRow("Users folder", users_row)
@@ -371,15 +373,15 @@ class SettingsDialog(QDialog):
         row_buttons = QHBoxLayout()
         row_buttons.addWidget(add_row)
         row_buttons.addWidget(remove_row)
-        row_buttons.addWidget(browse_import)
         row_buttons.addStretch(1)
 
         hint = QLabel(
             "Station names and serial numbers are matched to DICOM StationName and "
             "DeviceSerialNumber. The site is the machine's site. Separate extra "
-            "station names with commas. Import folder is where Import Dicom Images "
-            "starts for that machine. The folder pattern matches the direct child "
-            "folders to parse, such as yy-MM-dd_hh-mm-ss. Config folder is where "
+            "station names with commas. Import Dicom Images and the watcher read "
+            "{import root folder}/{machine id}. Folder pattern can be several regular "
+            "expressions, separated by ;; . A case folder is read when its name matches "
+            "any of them, such as yy-MM-dd_hh-mm-ss or YYYYMMDD_hhmmss. Config folder is where "
             "config.{site}.{device}.{phantom}.json files are read. Leave it blank "
             "to use the configs shipped with the app. Users folder is where each "
             "person's email and My Machines are stored. Leave it blank to use the "
@@ -453,35 +455,23 @@ class SettingsDialog(QDialog):
         if folder:
             self.users_folder.setText(folder)
 
-    def _browse_import_folder(self):
-        row = self.table.currentRow()
-        if row < 0:
-            QMessageBox.warning(self, "Settings", "Select a machine first.")
-            return
-        folder = QFileDialog.getExistingDirectory(
-            self, "Import folder", self._cell(row, _IMPORT_FOLDER_COLUMN)
-        )
-        if not folder:
-            return
-        item = self.table.item(row, _IMPORT_FOLDER_COLUMN)
-        if item is None:
-            self.table.setItem(row, _IMPORT_FOLDER_COLUMN, QTableWidgetItem(folder))
-            return
-        item.setText(folder)
+    def _browse_import_root(self):
+        folder = QFileDialog.getExistingDirectory(self, "Import root folder", self.import_root.text())
+        if folder:
+            self.import_root.setText(folder)
 
     def _add_row(self, machine: dict):
         row = self.table.rowCount()
         self.table.insertRow(row)
-        regex = machine.get("import_folder_regex")
+        regex = " ;; ".join(import_patterns(machine.get("import_folder_regex")))
         if not regex and not machine.get("id"):
-            regex = DEFAULT_IMPORT_REGEX
+            regex = " ;; ".join(DEFAULT_IMPORT_PATTERNS)
         values = [
             machine.get("id") or "",
             machine.get("name") or "",
             machine.get("site") or "",
             machine.get("serial") or "",
             ", ".join(machine.get("station_names") or []),
-            machine.get("import_base_folder") or "",
             regex or "",
         ]
         for column, value in enumerate(values):
@@ -531,11 +521,15 @@ class SettingsDialog(QDialog):
         form.addRow("SMTP port", self.email_port)
         form.addRow("", self.email_ssl)
         note = QLabel(
-            "Service mode (--mode service) watches the import folder of each machine "
-            "whose Watch box is checked. Check a machine column only for the phantoms "
+            "Service mode (--mode service) watches {import root folder}/{machine id} for each machine "
+            "whose Watch box is checked. The phantom comes from phantom_selections.json "
+            "for that acquisition setup. Check a machine column only for the phantoms "
             "that machine should analyze automatically. Folders already in the import "
-            "folder the first time the watcher starts are skipped. Finished reports are "
-            "emailed to users who added the machine under User Settings → My Machines."
+            "folder the first time the watcher starts are skipped. A case that was already "
+            "analyzed is run again, and its previous DocuForms submission is replaced. An image with no saved "
+            "phantom, a missing phantom config, and any other processing error are emailed to "
+            "users who added the machine under User Settings → My Machines. "
+            "Finished reports go to those same users."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #64748b;")
@@ -781,15 +775,15 @@ class SettingsDialog(QDialog):
             if not site:
                 QMessageBox.warning(self, "Settings", f"Enter a site for {machine_id}.")
                 return False
-            pattern = self._cell(row, _IMPORT_REGEX_COLUMN)
-            if pattern:
+            patterns = import_patterns(self._cell(row, _IMPORT_REGEX_COLUMN).replace(";;", "\n"))
+            for pattern in patterns:
                 try:
                     re.compile(pattern)
                 except re.error as exc:
                     QMessageBox.warning(
                         self,
                         "Settings",
-                        f"Folder pattern for {machine_id} is not valid.\n{exc}",
+                        f"Folder pattern for {machine_id} is not valid.\n{pattern}\n{exc}",
                     )
                     return False
             watch_item = self.table.item(row, _WATCH_COLUMN)
@@ -800,8 +794,7 @@ class SettingsDialog(QDialog):
                     "site": site,
                     "serial": self._cell(row, 3),
                     "station_names": self._cell(row, 4),
-                    "import_base_folder": self._cell(row, _IMPORT_FOLDER_COLUMN),
-                    "import_folder_regex": pattern,
+                    "import_folder_regex": patterns,
                     "watch": watch_item is not None and watch_item.checkState() == Qt.Checked,
                     "auto_process": enabled.get(machine_id, []),
                 }
@@ -834,6 +827,7 @@ class SettingsDialog(QDialog):
         ]
         self._result = {
             "Institution": self.institution.text().strip(),
+            "import_root_folder": self.import_root.text().strip(),
             "OutputFolder": self.output.text().strip(),
             "ConfigFolder": self.config_folder.text().strip(),
             "UsersFolder": self.users_folder.text().strip(),

@@ -1449,8 +1449,62 @@ def _zip_dicoms(folder: Path, dest: Path) -> bool:
     return True
 
 
+def _saved_submission_id(folder: Path) -> str:
+    path = folder / MARKER_NAME
+    if not path.is_file():
+        return ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("submission_id") or "")
+
+
+def _delete_submission(root: str, form: str, submission_id: str) -> None:
+    """Remove one submission. A missing id is already gone."""
+    if not submission_id:
+        return
+    try:
+        _request(f"{root}/api/forms/{form}/submissions/{submission_id}", "DELETE", None)
+    except RuntimeError as exc:
+        if "HTTP 404" not in str(exc):
+            raise
+
+
+def _submission_ids_at(root: str, form: str, performed_at: str) -> list[str]:
+    """Submission ids on this form with the same performed time."""
+    when = str(performed_at or "").strip()
+    if not when:
+        return []
+    query = urllib.parse.urlencode({"lightweight": "true", "startDate": when, "endDate": when})
+    status, listed = _request(f"{root}/api/forms/{form}/submissions?{query}", "GET", None)
+    if status == 404 or not isinstance(listed, list):
+        return []
+    found = []
+    for item in listed:
+        if isinstance(item, dict) and item.get("id"):
+            found.append(str(item["id"]))
+    return found
+
+
+def _replace_previous_submissions(root: str, form: str, folder: Path, performed_at: str, keep: str) -> list[str]:
+    """Delete this case's earlier submissions, including the one recorded in the case folder."""
+    removed = []
+    seen = [_saved_submission_id(folder), *_submission_ids_at(root, form, performed_at)]
+    for submission_id in dict.fromkeys(seen):
+        if submission_id and submission_id != keep:
+            _delete_submission(root, form, submission_id)
+            removed.append(submission_id)
+    return removed
+
+
 def submit_case(case: ImageCase, settings: dict) -> dict:
-    """Create the form if needed, then post this case's results."""
+    """Create the form if needed, then post this case's results.
+
+    A submission already stored for this case is deleted after the new one is saved.
+    """
     if case.folder is None:
         raise RuntimeError("This case has not been analyzed.")
     folder = Path(case.folder)
@@ -1511,6 +1565,13 @@ def submit_case(case: ImageCase, settings: dict) -> dict:
     if posted not in (200, 201) or not isinstance(saved, dict):
         raise RuntimeError(f"DocuForms could not save the case on {identifier}.")
     submission_id = str(saved.get("_id") or saved.get("id") or "")
+    replaced = _replace_previous_submissions(
+        root,
+        identifier,
+        folder,
+        str(values.get("performed_at") or ""),
+        submission_id,
+    )
     marker = {
         "form_id": identifier,
         "submission_id": submission_id,
@@ -1518,4 +1579,4 @@ def submit_case(case: ImageCase, settings: dict) -> dict:
         "created_form": created,
     }
     (folder / MARKER_NAME).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
-    return {"form_id": identifier, "id": submission_id, "created": created}
+    return {"form_id": identifier, "id": submission_id, "created": created, "replaced": replaced}

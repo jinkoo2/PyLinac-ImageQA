@@ -1,5 +1,6 @@
 {
   "Institution": "Stony Brook University Hospital",
+  "import_root_folder": "\\\\varianfs\\VA_TRANSFER\\QA\\3.ImagingQA",
   "OutputFolder": "W:/RadOnc/Planning/Physics QA/ImageQA",
   "ConfigFolder": "",
   "UsersFolder": "",
@@ -13,8 +14,10 @@
       "site": "SBUH",
       "serial": "H192878",
       "station_names": ["TrueBeam", "Truebeam"],
-      "import_base_folder": "\\\\varianfs\\VA_TRANSFER\\QA\\TB_Monthly",
-      "import_folder_regex": "^\\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])-[0-5]\\d-[0-5]\\d$",
+      "import_folder_regex": [
+        "^\\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])-[0-5]\\d-[0-5]\\d$",
+        "^\\d{4}(0[1-9]|1[0-2])(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])[0-5]\\d[0-5]\\d$"
+      ],
       "watch": false,
       "auto_process": []
     },
@@ -24,8 +27,10 @@
       "site": "SBUH",
       "serial": "222",
       "station_names": ["SIL", "21IX"],
-      "import_base_folder": "\\\\varianfs\\VA_TRANSFER\\QA\\TB_Monthly",
-      "import_folder_regex": "^\\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])-[0-5]\\d-[0-5]\\d$",
+      "import_folder_regex": [
+        "^\\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])-[0-5]\\d-[0-5]\\d$",
+        "^\\d{4}(0[1-9]|1[0-2])(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])[0-5]\\d[0-5]\\d$"
+      ],
       "watch": false,
       "auto_process": []
     },
@@ -35,8 +40,10 @@
       "site": "SBUH",
       "serial": "H192609",
       "station_names": ["Edge"],
-      "import_base_folder": "\\\\varianfs\\VA_TRANSFER\\QA\\Edge Monthly",
-      "import_folder_regex": "^\\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])-[0-5]\\d-[0-5]\\d$",
+      "import_folder_regex": [
+        "^\\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])-[0-5]\\d-[0-5]\\d$",
+        "^\\d{4}(0[1-9]|1[0-2])(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])[0-5]\\d[0-5]\\d$"
+      ],
       "watch": false,
       "auto_process": []
     },
@@ -46,8 +53,10 @@
       "site": "PFCC",
       "serial": "H193707",
       "station_names": ["TrueBeamSH", "TruebeamSH"],
-      "import_base_folder": "\\\\varianfs\\VA_TRANSFER\\QA\\TBSH_QA",
-      "import_folder_regex": "^\\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])-[0-5]\\d-[0-5]\\d$",
+      "import_folder_regex": [
+        "^\\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])-[0-5]\\d-[0-5]\\d$",
+        "^\\d{4}(0[1-9]|1[0-2])(0[1-9]|[12]\\d|3[01])_([01]\\d|2[0-3])[0-5]\\d[0-5]\\d$"
+      ],
       "watch": false,
       "auto_process": []
     }

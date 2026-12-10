@@ -416,6 +416,41 @@ def test_missing_form_is_created_then_the_results_are_submitted(tmp_path: Path, 
     assert "9001" in calls[0][1]
 
 
+def test_a_previous_submission_is_replaced(tmp_path: Path, monkeypatch):
+    folder = tmp_path / "case"
+    folder.mkdir()
+    (folder / "result.json").write_text(json.dumps({"median_contrast": 0.05}), encoding="utf-8")
+    (folder / ".docuforms2.json").write_text(json.dumps({"submission_id": "old-sub"}), encoding="utf-8")
+    calls = []
+
+    def fake_request(url, method, payload, timeout=120):
+        calls.append((method, url, payload))
+        if method == "DELETE":
+            return 200, {"status": "ok"}
+        if method == "GET" and "/submissions" in url:
+            return 200, [{"id": "old-sub"}, {"id": "same-time"}, {"id": "sub-new"}]
+        if method == "GET":
+            return 200, {"html": "same"}
+        if url.endswith("/api/forms"):
+            return 200, {"status": "ok"}
+        return 201, {"_id": "sub-new"}
+
+    monkeypatch.setattr("pylinac_imageqa.docuforms._request", fake_request)
+    monkeypatch.setattr(
+        "pylinac_imageqa.docuforms.upload_file",
+        lambda root, path, name, timeout=120: {"url": "http://files/" + name, "originalName": name},
+    )
+    result = submit_case(_case(folder=folder), {"DocuFormsUrl": "https://roweb3.uhmc.sbuh.stonybrook.edu:9001"})
+
+    assert result["id"] == "sub-new"
+    assert result["replaced"] == ["old-sub", "same-time"]
+    deleted = [url for method, url, _payload in calls if method == "DELETE"]
+    assert deleted[0].endswith("/submissions/old-sub")
+    assert deleted[1].endswith("/submissions/same-time")
+    saved = json.loads((folder / ".docuforms2.json").read_text(encoding="utf-8"))
+    assert saved["submission_id"] == "sub-new"
+
+
 def test_form_has_image_fields_for_analysis_pngs(tmp_path: Path):
     folder = tmp_path / "case"
     folder.mkdir()

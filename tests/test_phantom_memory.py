@@ -48,6 +48,14 @@ def test_signature_ignores_date_time_operator_and_description():
     assert acquisition_signature(first) == acquisition_signature(later)
 
 
+def test_signature_ignores_the_plan_file_name():
+    renamed = _series(plan_file="RP.renamed.dcm")
+    assert acquisition_signature(_series()) == acquisition_signature(renamed)
+    memory = PhantomMemory()
+    memory.remember(_series(), "LasVegas")
+    assert memory.phantom_for(renamed) == "LasVegas"
+
+
 def test_signature_changes_with_beam_name():
     assert acquisition_signature(_series()) != acquisition_signature(_series(beam_name="Light-RadScaleMV"))
 
@@ -73,7 +81,9 @@ def test_shared_file_keeps_choices_from_both_saves(tmp_path: Path):
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert [item["phantom"] for item in saved["selections"]] == ["FC2MV", "LasVegas"]
     assert saved["selections"][1]["beam_name"] == "MV Quality 1"
+    assert saved["selections"][1]["plan_name"] == "Imaging1"
     assert saved["selections"][1]["file_count"] == 1
+    assert "plan_file" not in saved["selections"][1]
     assert "date" not in saved["selections"][1]
 
 
@@ -90,6 +100,25 @@ def test_a_setup_key_that_contains_a_line_break_is_preserved():
     assert record["phantom"] == "CatPhan"
     assert "signature" not in record
     assert load_selections(json.dumps(saved))[signature] == "CatPhan"
+
+
+def test_a_saved_plan_file_is_ignored():
+    record = {
+        "dim": 2,
+        "patient": "Phantom",
+        "modality": "RTIMAGE",
+        "plan_file": "RP.old-name.dcm",
+        "plan_name": "Imaging1",
+        "beam_name": "MV Quality 1",
+        "beam_number": "5",
+        "station": "TrueBeamSH",
+        "file_count": 1,
+        "phantom": "LasVegas",
+    }
+    stored = load_selections(json.dumps({"selections": [record]}))
+    assert stored[acquisition_signature(_series(plan_file="RP.new-name.dcm"))] == "LasVegas"
+    saved = json.loads(dump_selections(stored))
+    assert "plan_file" not in saved["selections"][0]
 
 
 def test_old_signature_file_still_loads():

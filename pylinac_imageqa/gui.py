@@ -30,7 +30,7 @@ from .case_index import cached_cases, folder_key, remember_case
 from .cases import ImageCase, case_title, load_case, relocate_case, write_case
 from .import_dialog import ImportDialog
 from .open_dialog import CaseListWorker, OpenCaseDialog
-from .settings import SettingsError, load_settings, output_dir, save_settings
+from .settings import SettingsError, load_settings, machine_import_folder, output_dir, save_settings
 from .settings_dialog import SettingsDialog
 from .user_settings_dialog import UserSettingsDialog
 
@@ -91,7 +91,7 @@ class MainWindow(QMainWindow):
 
         self.hint = QLabel(
             "Choose one of your machines, then Import Dicom Images. Parse reads case folders named "
-            "yy-MM-dd_hh-mm-ss in that device's import folder. "
+            "yy-MM-dd_hh-mm-ss in {import root}/{machine id}. "
             "Machine, site, performed by, and date come from that DICOM header. "
             "Import copies the image into the output folder. "
             "Run Analysis on the case tab runs pylinac on those copied files. "
@@ -299,8 +299,8 @@ class MainWindow(QMainWindow):
         if dialog is None or machine is None:
             return
         dialog.set_import_source(
-            str(machine.get("import_base_folder") or ""),
-            str(machine.get("import_folder_regex") or ""),
+            machine_import_folder(self.settings, machine),
+            machine.get("import_folder_regex") or [],
             str(machine.get("id") or ""),
         )
 
@@ -309,8 +309,8 @@ class MainWindow(QMainWindow):
         if machine is None:
             self._notify_choose_machines()
             return
-        folder = str(machine.get("import_base_folder") or "")
-        regex = str(machine.get("import_folder_regex") or "")
+        folder = machine_import_folder(self.settings, machine)
+        regex = machine.get("import_folder_regex") or []
         machine_id = str(machine.get("id") or "")
         if self._import_dialog is None:
             dialog = ImportDialog(
@@ -659,7 +659,7 @@ class MainWindow(QMainWindow):
             self,
             APP_TITLE,
             "Import Dicom Images\n"
-            "1. Choose one of your machines. Import Dicom Images opens that machine's folder. "
+            "1. Choose one of your machines. Import Dicom Images opens {import root}/{machine id}. "
             "Parse reads only the direct case folders named yy-MM-dd_hh-mm-ss. "
             "Clear Parse Cache deletes the saved parse for this machine so the next Parse reads every folder.\n"
             "2. Select one or more 2D or 3D images from the list. "
