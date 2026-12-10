@@ -1,5 +1,6 @@
 import json
 import re
+import sys
 
 import pytest
 
@@ -9,6 +10,8 @@ from pylinac_imageqa.settings import (
     load_settings,
     machine_import_folder,
     normalize,
+    project_root,
+    settings_path,
 )
 from pylinac_imageqa.watcher import matching_children
 
@@ -40,6 +43,35 @@ def test_import_folder_is_the_root_plus_the_machine_id():
     assert STAMP_IMPORT_REGEX in by_id["Edge"]["import_folder_regex"]
     assert re.fullmatch(STAMP_IMPORT_REGEX, "20261210_121900")
     assert data["ConfigFolder"] == ""
+
+
+def test_packaged_app_reads_settings_beside_the_exe(tmp_path, monkeypatch):
+    exe = tmp_path / "PylinacImageQA.exe"
+    exe.write_bytes(b"")
+    monkeypatch.delenv("PYLINAC_IMAGEQA_SETTINGS", raising=False)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+
+    assert settings_path() == tmp_path / "settings.json"
+
+
+def test_settings_env_overrides_the_folder_beside_the_exe(tmp_path, monkeypatch):
+    exe = tmp_path / "app" / "PylinacImageQA.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"")
+    chosen = tmp_path / "shared" / "settings.json"
+    monkeypatch.setenv("PYLINAC_IMAGEQA_SETTINGS", str(chosen))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+
+    assert settings_path() == chosen
+
+
+def test_source_checkout_reads_settings_from_the_project_folder(monkeypatch):
+    monkeypatch.delenv("PYLINAC_IMAGEQA_SETTINGS", raising=False)
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+
+    assert settings_path() == project_root() / "settings.json"
 
 
 def test_a_machine_can_match_any_of_several_folder_patterns(tmp_path):

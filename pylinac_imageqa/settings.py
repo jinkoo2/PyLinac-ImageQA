@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 DEFAULT_IMPORT_REGEX = (
@@ -54,9 +55,15 @@ def project_root() -> Path:
 
 
 def settings_path() -> Path:
+    """settings.json from PYLINAC_IMAGEQA_SETTINGS, or beside the packaged exe.
+
+    A source checkout still uses the project folder. The environment variable wins.
+    """
     override = str(os.environ.get(ENV_SETTINGS) or "").strip()
     if override:
         return Path(override)
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "settings.json"
     return project_root() / "settings.json"
 
 
