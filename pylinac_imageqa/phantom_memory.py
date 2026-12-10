@@ -13,6 +13,18 @@ from pathlib import Path
 
 SELECTION_FILE = "phantom_selections.json"
 
+_FIELDS = (
+    "dim",
+    "patient",
+    "modality",
+    "plan_file",
+    "plan_name",
+    "beam_name",
+    "beam_number",
+    "station",
+    "file_count",
+)
+
 
 def acquisition_signature(series: dict) -> str:
     """Stable text for one acquisition setup. Date, time, description, and operator are omitted."""
@@ -50,6 +62,72 @@ class PhantomMemory:
         return dict(self._store)
 
 
+def _record_from_signature(signature: str, phantom: str) -> dict:
+    record = _fields_from_parts(signature.split("\n"))
+    if record is not None:
+        record["phantom"] = phantom
+        if _signature_from_record(record) == signature:
+            return record
+    return {"signature": signature, "phantom": phantom}
+
+
+def _fields_from_parts(parts: list[str]) -> dict | None:
+    """Turn a setup key back into named fields.
+
+    A value that itself contains a line break adds an extra segment. Those extra
+    segments stay in the beam name, which is the field that has carried one.
+    """
+    if len(parts) < len(_FIELDS) or not str(parts[-1]).isdigit():
+        return None
+    beam_name = "\n".join(parts[5:-3])
+    values = {
+        "dim": parts[0],
+        "patient": parts[1],
+        "modality": parts[2],
+        "plan_file": parts[3],
+        "plan_name": parts[4],
+        "beam_name": beam_name,
+        "beam_number": parts[-3],
+        "station": parts[-2],
+        "file_count": parts[-1],
+    }
+    record = {}
+    for field, value in values.items():
+        if field in ("dim", "file_count") and str(value).isdigit():
+            record[field] = int(value)
+        else:
+            record[field] = value
+    return record
+
+
+def _signature_from_record(record: dict) -> str:
+    saved = record.get("signature")
+    if isinstance(saved, str) and saved:
+        return saved
+    parts = []
+    for field in _FIELDS:
+        value = record.get(field, "")
+        if field == "dim":
+            parts.append("3" if int(value or 2) == 3 else "2")
+        elif field == "file_count":
+            parts.append(str(int(value or 0)) if str(value).strip().lstrip("-").isdigit() else str(value or ""))
+        else:
+            parts.append(str(value or ""))
+    return "\n".join(parts)
+
+
+def _store_from_records(records: list) -> dict[str, str]:
+    store: dict[str, str] = {}
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        phantom = str(record.get("phantom") or "")
+        if not phantom:
+            continue
+        store[_signature_from_record(record)] = phantom
+    return store
+
+
 def load_selections(raw: str) -> dict[str, str]:
     text = str(raw or "").strip()
     if not text:
@@ -58,13 +136,19 @@ def load_selections(raw: str) -> dict[str, str]:
         data = json.loads(text)
     except json.JSONDecodeError:
         return {}
+    if isinstance(data, list):
+        return _store_from_records(data)
     if not isinstance(data, dict):
         return {}
-    return {str(key): str(value) for key, value in data.items() if value}
+    records = data.get("selections")
+    if isinstance(records, list):
+        return _store_from_records(records)
+    return {str(key): str(value) for key, value in data.items() if isinstance(value, str) and value}
 
 
 def dump_selections(store: dict[str, str]) -> str:
-    return json.dumps(store, sort_keys=True)
+    records = [_record_from_signature(key, phantom) for key, phantom in sorted(store.items())]
+    return json.dumps({"selections": records}, indent=2) + "\n"
 
 
 def selection_file(folder: str | Path) -> Path:
@@ -86,7 +170,7 @@ def write_selection_file(path: str | Path, store: dict[str, str]) -> None:
     file_path = Path(path)
     file_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = file_path.with_suffix(file_path.suffix + ".tmp")
-    temporary.write_text(json.dumps(store, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temporary.write_text(dump_selections(store), encoding="utf-8")
     temporary.replace(file_path)
 
 

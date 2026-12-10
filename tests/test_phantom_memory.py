@@ -1,9 +1,13 @@
 from pylinac_imageqa.match import resolve_case
 from pathlib import Path
 
+import json
+
 from pylinac_imageqa.phantom_memory import (
     PhantomMemory,
     acquisition_signature,
+    dump_selections,
+    load_selections,
     read_selection_file,
     remember_in_file,
     selection_file,
@@ -66,6 +70,32 @@ def test_shared_file_keeps_choices_from_both_saves(tmp_path: Path):
     assert stored[acquisition_signature(_series())] == "LasVegas"
     assert stored[acquisition_signature(_series(beam_name="Light-RadScaleMV", beam_number="7"))] == "FC2MV"
     assert path.name == "phantom_selections.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert [item["phantom"] for item in saved["selections"]] == ["FC2MV", "LasVegas"]
+    assert saved["selections"][1]["beam_name"] == "MV Quality 1"
+    assert saved["selections"][1]["file_count"] == 1
+    assert "date" not in saved["selections"][1]
+
+
+def test_a_setup_key_that_contains_a_line_break_is_preserved():
+    series = _series(beam_name="Imaging1\n")
+    signature = acquisition_signature(series)
+    stored = load_selections(json.dumps({signature: "CatPhan"}))
+    assert stored[signature] == "CatPhan"
+    saved = json.loads(dump_selections(stored))
+    record = saved["selections"][0]
+    assert record["beam_name"] == "Imaging1\n"
+    assert record["station"] == "TrueBeamSH"
+    assert record["file_count"] == 1
+    assert record["phantom"] == "CatPhan"
+    assert "signature" not in record
+    assert load_selections(json.dumps(saved))[signature] == "CatPhan"
+
+
+def test_old_signature_file_still_loads():
+    raw = json.dumps({acquisition_signature(_series()): "LasVegas"})
+    stored = load_selections(raw)
+    assert stored[acquisition_signature(_series())] == "LasVegas"
 
 
 def test_recorded_phantom_is_used_for_the_case():

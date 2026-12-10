@@ -1,6 +1,12 @@
 from pathlib import Path
 
-from pylinac_imageqa.folders import delete_folders, delete_import_files, find_empty_folders, remove_empty_folders
+from pylinac_imageqa.folders import (
+    archive_import_files,
+    delete_folders,
+    delete_import_files,
+    find_empty_folders,
+    remove_empty_folders,
+)
 
 
 def test_remove_empty_folders_keeps_the_selected_folder_and_files(tmp_path: Path):
@@ -56,6 +62,45 @@ def test_delete_import_files_removes_images_inside_the_folder(tmp_path: Path):
     assert str(image) in removed
     assert str(missing) in removed
     assert any("outside" in item for item in errors)
+
+
+def test_archive_import_files_moves_a_case_image_under_archived(tmp_path: Path):
+    root = tmp_path / "import"
+    image = root / "26-12-02_16-40-26" / "RI.1.dcm"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"image")
+    kept = root / "26-12-02_16-40-26" / "other.dcm"
+    kept.write_bytes(b"stay")
+    outside = tmp_path / "loose.dcm"
+    outside.write_bytes(b"no")
+
+    moved, errors = archive_import_files(root, [str(image), str(outside)])
+
+    dest = root / "_archived" / "26-12-02_16-40-26" / "RI.1.dcm"
+    assert dest.read_bytes() == b"image"
+    assert not image.exists()
+    assert kept.is_file()
+    assert outside.is_file()
+    assert str(image) in moved
+    assert any("outside" in item for item in errors)
+    again, blocked = archive_import_files(root, [str(dest)])
+    assert again == []
+    assert blocked
+    assert dest.is_file()
+
+
+def test_archive_import_files_removes_an_empty_case_folder(tmp_path: Path):
+    root = tmp_path / "import"
+    image = root / "26-12-02_16-40-26" / "a.dcm"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"a")
+
+    moved, errors = archive_import_files(root, [str(image)])
+
+    assert errors == []
+    assert moved == [str(image)]
+    assert not image.parent.exists()
+    assert (root / "_archived" / "26-12-02_16-40-26" / "a.dcm").is_file()
 
 
 def test_delete_folders_skips_a_folder_that_is_not_empty(tmp_path: Path):

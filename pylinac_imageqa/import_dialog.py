@@ -32,7 +32,7 @@ from .dicom_dump import first_dicom_file
 from .icons import app_icon, set_button_icon
 from .dicom_scan import parse_named_child_folders
 from .dicom_tags import show_dicom_tags
-from .folders import delete_folders, delete_import_files, find_empty_folders
+from .folders import archive_import_files, delete_folders, delete_import_files, find_empty_folders
 from .match import MatchError, resolve_case
 from .parse_cache import ParseCache, parse_cache_file
 from .phantom_memory import (
@@ -320,15 +320,21 @@ class ImportDialog(QDialog):
         self.view_button.setEnabled(False)
         self.view_button.clicked.connect(self._view_image)
         set_button_icon(self.view_button, "view")
-        self.delete_button = QPushButton("Delete Image")
+        self.delete_button = QPushButton("Delete Images")
         self.delete_button.setEnabled(False)
-        self.delete_button.setToolTip("Delete the selected image from the import folder.")
+        self.delete_button.setToolTip("Delete the selected images from the import folder.")
         self.delete_button.clicked.connect(self._delete_images)
         set_button_icon(self.delete_button, "remove")
+        self.archive_button = QPushButton("Archive Images")
+        self.archive_button.setEnabled(False)
+        self.archive_button.setToolTip("Move the selected images to _archived under this import folder.")
+        self.archive_button.clicked.connect(self._archive_images)
+        set_button_icon(self.archive_button, "folder")
         tags_row = QHBoxLayout()
         tags_row.addWidget(self.tags_button)
         tags_row.addWidget(self.view_button)
         tags_row.addWidget(self.delete_button)
+        tags_row.addWidget(self.archive_button)
         tags_row.addStretch(1)
 
         self.table = QTableWidget(0, 14)
@@ -445,6 +451,7 @@ class ImportDialog(QDialog):
         self.tags_button.setEnabled(not busy and selected)
         self.view_button.setEnabled(not busy and selected)
         self.delete_button.setEnabled(not busy and selected)
+        self.archive_button.setEnabled(not busy and selected)
         if busy:
             self.ok_button.setEnabled(False)
             if wait:
@@ -534,7 +541,7 @@ class ImportDialog(QDialog):
     def _delete_images(self) -> None:
         rows = self._selected_indexes()
         if not rows:
-            self.summary.setText("Select an image to delete.")
+            self.summary.setText("Select images to delete.")
             return
         chosen = [self._series[row] for row in rows]
         files: list[str] = []
@@ -546,18 +553,42 @@ class ImportDialog(QDialog):
             count = len(paths)
             labels.append(f"{label} ({count} file)" if count == 1 else f"{label} ({count} files)")
         if not files:
-            self.summary.setText("The selected image has no files to delete.")
+            self.summary.setText("The selected images have no files to delete.")
             return
         if len(chosen) == 1:
             question = f"Delete this image from the import folder?\n\n{labels[0]}"
         else:
             question = f"Delete {len(chosen)} images ({len(files)} files) from the import folder?\n\n" + "\n".join(labels)
-        answer = QMessageBox.question(self, "Delete Image", question, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        answer = QMessageBox.question(self, "Delete Images", question, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes:
             self.summary.setText("Delete canceled.")
             return
         removed, errors = delete_import_files(self.folder_path(), files)
-        gone = {os.path.normcase(os.path.abspath(path)) for path in removed}
+        self._drop_series(chosen, removed)
+        if errors:
+            self.summary.setText(f"Deleted {len(removed)} file(s). {errors[0]}")
+            return
+        self.summary.setText(f"Deleted {len(removed)} file(s) from the import folder.")
+
+    def _archive_images(self) -> None:
+        rows = self._selected_indexes()
+        if not rows:
+            self.summary.setText("Select images to archive.")
+            return
+        chosen = [self._series[row] for row in rows]
+        files = [str(path) for series in chosen for path in (series.get("files") or [])]
+        if not files:
+            self.summary.setText("The selected images have no files to archive.")
+            return
+        moved, errors = archive_import_files(self.folder_path(), files)
+        self._drop_series(chosen, moved)
+        if errors:
+            self.summary.setText(f"Archived {len(moved)} file(s). {errors[0]}")
+            return
+        self.summary.setText(f"Archived {len(moved)} file(s) to _archived.")
+
+    def _drop_series(self, chosen: list[dict], gone_paths: list[str]) -> None:
+        gone = {_same_path(path) for path in gone_paths}
         kept = []
         for series in self._series:
             series_files = [str(path) for path in (series.get("files") or [])]
@@ -565,10 +596,6 @@ class ImportDialog(QDialog):
                 continue
             kept.append(series)
         self._fill_table(kept)
-        if errors:
-            self.summary.setText(f"Deleted {len(removed)} file(s). {errors[0]}")
-            return
-        self.summary.setText(f"Deleted {len(removed)} file(s) from the import folder.")
 
     def _clear_parse_cache(self) -> None:
         removed = ParseCache(self._parse_cache_path()).clear()
@@ -861,6 +888,7 @@ class ImportDialog(QDialog):
         self.tags_button.setEnabled(bool(rows))
         self.view_button.setEnabled(bool(rows))
         self.delete_button.setEnabled(bool(rows))
+        self.archive_button.setEnabled(bool(rows))
         if self._busy:
             ready, _problems = self._resolved(rows) if rows else ([], [])
             self.ok_button.setEnabled(bool(ready))

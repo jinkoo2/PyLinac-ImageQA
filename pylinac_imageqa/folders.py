@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 from pathlib import Path
+
+ARCHIVE_DIR = "_archived"
 
 
 def _is_reparse_point(path: Path) -> bool:
@@ -136,6 +139,63 @@ def delete_import_files(root: str | Path, files: list[str]) -> tuple[list[str], 
             continue
         removed.append(str(path))
     return removed, errors
+
+
+def archive_import_files(root: str | Path, files: list[str]) -> tuple[list[str], list[str]]:
+    """Move image files to ``root/_archived/<case folder>/<file name>``.
+
+    Returns the source paths that were moved and any errors. A file outside a
+    direct case folder, a link, or a name already in the archive is left in place.
+    An empty case folder is removed after its files move.
+    """
+    base = Path(root)
+    root_key = os.path.normcase(os.path.abspath(os.fspath(base)))
+    moved: list[str] = []
+    errors: list[str] = []
+    seen: set[str] = set()
+    parents: set[Path] = set()
+    for name in files:
+        path = Path(name)
+        key = os.path.normcase(os.path.abspath(os.fspath(path)))
+        if key in seen:
+            continue
+        seen.add(key)
+        parent_key = os.path.normcase(os.path.abspath(os.fspath(path.parent)))
+        case_name = path.parent.name
+        if os.path.dirname(parent_key) != root_key or not case_name or case_name == ARCHIVE_DIR:
+            errors.append(f"{path}: outside a case folder")
+            continue
+        if not path.exists():
+            errors.append(f"{path}: file was not found")
+            continue
+        if _is_reparse_point(path):
+            errors.append(f"{path}: skipped a link")
+            continue
+        if not path.is_file():
+            errors.append(f"{path}: not a file")
+            continue
+        dest = base / ARCHIVE_DIR / case_name / path.name
+        if dest.exists():
+            errors.append(f"{path.name}: already archived")
+            continue
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(path), str(dest))
+        except OSError as exc:
+            errors.append(f"{path}: {exc}")
+            continue
+        moved.append(str(path))
+        parents.add(path.parent)
+    for folder in parents:
+        if not folder.is_dir() or _is_reparse_point(folder):
+            continue
+        try:
+            if any(folder.iterdir()):
+                continue
+            folder.rmdir()
+        except OSError as exc:
+            errors.append(f"{folder}: {exc}")
+    return moved, errors
 
 
 def remove_empty_folders(folder: str | Path, progress=None) -> tuple[int, list[str]]:
