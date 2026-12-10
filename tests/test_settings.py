@@ -118,6 +118,21 @@ def test_users_folder_is_kept():
     assert data["UsersFolder"] == r"W:\RadOnc\Planning\Physics QA\ImageQA\users"
 
 
+def test_packaged_app_creates_users_beside_the_exe(tmp_path, monkeypatch):
+    exe = tmp_path / "PylinacImageQA.exe"
+    exe.write_bytes(b"")
+    monkeypatch.delenv("PYLINAC_IMAGEQA_SETTINGS", raising=False)
+    monkeypatch.delenv("PYLINAC_IMAGEQA_USERS_DIR", raising=False)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+    from pylinac_imageqa.users import users_dir
+
+    folder = users_dir()
+
+    assert folder == tmp_path / "_users"
+    assert folder.is_dir()
+
+
 def test_users_folder_selects_where_profiles_are_stored(tmp_path, monkeypatch):
     people = tmp_path / "people"
     settings = tmp_path / "settings.json"
@@ -127,6 +142,28 @@ def test_users_folder_selects_where_profiles_are_stored(tmp_path, monkeypatch):
     from pylinac_imageqa.users import users_dir
 
     assert users_dir() == people
+
+
+def test_packaged_app_creates_configs_beside_the_exe(tmp_path, monkeypatch):
+    exe = tmp_path / "PylinacImageQA.exe"
+    exe.write_bytes(b"")
+    monkeypatch.delenv("PYLINAC_IMAGEQA_SETTINGS", raising=False)
+    monkeypatch.delenv("PYLINAC_IMAGEQA_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+    from pylinac_imageqa.analysis import bundled_configs_dir, configs_dir
+
+    folder = configs_dir()
+    shipped = next(bundled_configs_dir().glob("config.*.json"))
+    kept = folder / shipped.name
+    kept.write_text('{"kept": true}\n', encoding="utf-8")
+    again = configs_dir()
+
+    assert folder == tmp_path / "_configs"
+    assert folder.is_dir()
+    assert again == folder
+    assert (folder / shipped.name).read_text(encoding="utf-8") == '{"kept": true}\n'
+    assert any(path.is_file() for path in folder.rglob("*") if path != kept)
 
 
 def test_config_folder_selects_the_config_file(tmp_path, monkeypatch):

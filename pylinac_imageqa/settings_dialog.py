@@ -383,9 +383,10 @@ class SettingsDialog(QDialog):
             "expressions, separated by ;; . A case folder is read when its name matches "
             "any of them, such as yy-MM-dd_hh-mm-ss or YYYYMMDD_hhmmss. Config folder is where "
             "config.{site}.{device}.{phantom}.json files are read. Leave it blank "
-            "to use the configs shipped with the app. Users folder is where each "
-            "person's email and My Machines are stored. Leave it blank to use the "
-            "project _users folder. Watch turns on automatic "
+            "to use _configs beside the exe, or the configs shipped with the app "
+            "when running from source. Users folder is where each "
+            "person's email and My Machines are stored. Leave it blank to use _users "
+            "beside the exe, or the project _users folder when running from source. Watch turns on automatic "
             "processing for that machine when the app is started with --mode service."
         )
         hint.setWordWrap(True)
@@ -529,7 +530,9 @@ class SettingsDialog(QDialog):
             "analyzed is run again, and its previous DocuForms submission is replaced. An image with no saved "
             "phantom, a missing phantom config, and any other processing error are emailed to "
             "users who added the machine under User Settings → My Machines. "
-            "Finished reports go to those same users."
+            "Finished reports go to those same users. Rotated service logs in _logs "
+            "older than a year are deleted when the watcher starts. Watcher.log_keep_days "
+            "changes that age, and 0 keeps them."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #64748b;")

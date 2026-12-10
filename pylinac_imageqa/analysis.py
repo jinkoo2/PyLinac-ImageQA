@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
+import os
+import shutil
+import sys
 from pathlib import Path
 
 from .case_index import remember_case
@@ -11,19 +15,55 @@ from .cases import ImageCase, dicom_files_in_case, files_indicate_analyzed, prep
 from .dicom_scan import acquisition_date, replace_performed_year
 from .settings import canonical_phantom_id, load_settings, output_dir
 
+logger = logging.getLogger(__name__)
+ENV_CONFIG = "PYLINAC_IMAGEQA_CONFIG_DIR"
+_SEEDED_CONFIGS: set[str] = set()
+
 
 def bundled_configs_dir() -> Path:
     return Path(__file__).resolve().parent / "configs"
+
+
+def _seed_bundled_configs(dest: Path) -> None:
+    """Copy shipped config files that are not already in ``dest``. Existing files stay."""
+    key = os.path.normcase(os.path.abspath(os.fspath(dest)))
+    if key in _SEEDED_CONFIGS:
+        return
+    source = bundled_configs_dir()
+    if source.is_dir():
+        for item in source.rglob("*"):
+            if not item.is_file():
+                continue
+            target = dest / item.relative_to(source)
+            if target.exists():
+                continue
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, target)
+            except OSError:
+                logger.warning("could not copy config %s", item.name, exc_info=True)
+    _SEEDED_CONFIGS.add(key)
 
 
 def configs_dir() -> Path:
     """Folder of config.{site}.{device}.{phantom}.json files.
 
     ConfigFolder in settings.json overrides the configs shipped with the app.
+    When that is blank, PYLINAC_IMAGEQA_CONFIG_DIR is used. A packaged program
+    then uses ``_configs`` beside the exe. A source checkout uses the configs
+    shipped inside the app.
     """
     folder = str(load_settings().get("ConfigFolder") or "").strip()
     if folder:
         return Path(folder)
+    override = str(os.environ.get(ENV_CONFIG) or "").strip()
+    if override:
+        return Path(override)
+    if getattr(sys, "frozen", False):
+        path = Path(sys.executable).resolve().parent / "_configs"
+        path.mkdir(parents=True, exist_ok=True)
+        _seed_bundled_configs(path)
+        return path
     return bundled_configs_dir()
 
 

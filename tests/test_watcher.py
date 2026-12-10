@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 from pathlib import Path
 
 from pylinac_imageqa.phantom_memory import remember_in_file, selection_file
@@ -8,6 +9,7 @@ from pylinac_imageqa.watcher import (
     notify_unknown_image,
     plan_series,
     process_import_folder,
+    prune_service_logs,
     scan_once,
     watch,
 )
@@ -282,6 +284,29 @@ def test_a_case_folder_dropped_again_is_processed(tmp_path: Path):
     assert scan_once(settings, state, process) == []
     assert scan_once(settings, state, process) == [case]
     assert seen == ["again"]
+
+
+def test_rotated_service_logs_older_than_a_year_are_removed(tmp_path: Path):
+    logs = tmp_path / "_logs"
+    logs.mkdir()
+    active = logs / "watch_stdout.log"
+    recent = logs / "watch_stdout.log.20261210120000"
+    old = logs / "watch_stderr.log.20200101000000"
+    other = logs / "notes.txt"
+    for path in (active, recent, old, other):
+        path.write_text("x", encoding="utf-8")
+    now = 1_800_000_000.0
+    os.utime(old, (now - 400 * 86400, now - 400 * 86400))
+    os.utime(recent, (now - 10 * 86400, now - 10 * 86400))
+
+    removed = prune_service_logs(logs, 365, now=now)
+
+    assert removed == [old]
+    assert active.is_file()
+    assert recent.is_file()
+    assert other.is_file()
+    assert not old.exists()
+    assert prune_service_logs(logs, 0, now=now) == []
 
 
 def test_watch_lists_case_folders_and_skips_archived(tmp_path: Path, caplog):

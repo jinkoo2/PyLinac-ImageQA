@@ -6,6 +6,7 @@ import getpass
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 from .settings import project_root
@@ -17,8 +18,8 @@ def users_dir() -> Path:
     """Where per-user profiles are stored.
 
     UsersFolder in settings.json is the shared location. When it is blank, the
-    process environment can point at a folder, and otherwise profiles stay in
-    the project ``_users`` folder.
+    process environment can point at a folder. A packaged program then uses
+    ``_users`` beside the exe. A source checkout uses the project ``_users`` folder.
     """
     from .settings import load_settings
 
@@ -28,6 +29,10 @@ def users_dir() -> Path:
     override = str(os.environ.get(ENV_USERS) or "").strip()
     if override:
         return Path(override)
+    if getattr(sys, "frozen", False):
+        path = Path(sys.executable).resolve().parent / "_users"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
     return project_root() / "_users"
 
 

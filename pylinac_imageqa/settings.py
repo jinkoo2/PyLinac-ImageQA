@@ -55,9 +55,10 @@ def project_root() -> Path:
 
 
 def settings_path() -> Path:
-    """settings.json from PYLINAC_IMAGEQA_SETTINGS, or beside the packaged exe.
+    """settings.json from --settings or PYLINAC_IMAGEQA_SETTINGS, or beside the packaged exe.
 
-    A source checkout still uses the project folder. The environment variable wins.
+    A source checkout still uses the project folder. The command-line path is stored in
+    the environment variable, which wins over the exe folder and the project folder.
     """
     override = str(os.environ.get(ENV_SETTINGS) or "").strip()
     if override:
@@ -141,7 +142,13 @@ def _watcher_settings(raw: dict) -> dict:
         poll = float(block.get("poll_sec") or 15)
     except (TypeError, ValueError):
         poll = 15.0
-    return {"poll_sec": poll if poll > 0 else 15.0}
+    try:
+        keep_days = int(block.get("log_keep_days") if block.get("log_keep_days") is not None else 365)
+    except (TypeError, ValueError):
+        keep_days = 365
+    if keep_days < 0:
+        keep_days = 365
+    return {"poll_sec": poll if poll > 0 else 15.0, "log_keep_days": keep_days}
 
 
 def _auto_process_list(value, phantom_ids: list[str]) -> list[str]:

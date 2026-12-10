@@ -19,9 +19,30 @@ def _insert_command(tokens: list[str], command: str) -> list[str]:
     return tokens[:index] + [command] + tokens[index:]
 
 
+def _take_settings(tokens: list[str]) -> tuple[str | None, list[str]]:
+    """Pull ``--settings PATH`` out so it can sit before the subcommand."""
+    path: str | None = None
+    kept: list[str] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--settings" and index + 1 < len(tokens):
+            path = tokens[index + 1]
+            index += 2
+            continue
+        if token.startswith("--settings="):
+            path = token.split("=", 1)[1]
+            index += 1
+            continue
+        kept.append(token)
+        index += 1
+    return path, kept
+
+
 def prepare_argv(argv: list[str] | None = None) -> list[str]:
     """Default to the GUI. ``--mode service`` and the service command start the watcher."""
     raw = list(sys.argv[1:] if argv is None else argv)
+    settings, raw = _take_settings(raw)
     mode: str | None = None
     out: list[str] = []
     index = 0
@@ -52,6 +73,8 @@ def prepare_argv(argv: list[str] | None = None) -> list[str]:
         out = _insert_command(out, wanted)
     elif wanted and existing and existing != wanted:
         out = [wanted if token == existing else token for token in out]
+    if settings is not None:
+        out = ["--settings", settings, *out]
     return out
 
 
@@ -71,7 +94,8 @@ def main(argv: list[str] | None = None) -> int:
             "With no command, opens the GUI. Use --mode service (or the watch command) "
             "to watch each machine import folder, import new cases, run analysis, and "
             "push them to DocuForms. A machine is watched only when its Watch switch is on. "
-            "A case is analyzed only when that machine and phantom combination is checked."
+            "A case is analyzed only when that machine and phantom combination is checked. "
+            "--settings PATH chooses settings.json and overrides PYLINAC_IMAGEQA_SETTINGS."
         ),
     )
     parser.add_argument(
@@ -79,11 +103,18 @@ def main(argv: list[str] | None = None) -> int:
         choices=("gui", "service"),
         help="gui (default) or service (import folder watcher)",
     )
+    parser.add_argument(
+        "--settings",
+        metavar="PATH",
+        help="path to settings.json (overrides PYLINAC_IMAGEQA_SETTINGS)",
+    )
     parser.add_argument("-v", "--verbose", action="store_true")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("gui", help="open the ImageQA window")
     sub.add_parser("watch", help="watch import folders and process new cases")
     args = parser.parse_args(prepare_argv(argv))
+    if str(args.settings or "").strip():
+        os.environ["PYLINAC_IMAGEQA_SETTINGS"] = str(args.settings).strip()
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",

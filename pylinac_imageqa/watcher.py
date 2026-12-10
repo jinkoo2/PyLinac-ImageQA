@@ -114,6 +114,50 @@ def _file_count(folder: Path) -> int:
         return 0
 
 
+_ACTIVE_SERVICE_LOGS = {"watch_stdout.log", "watch_stderr.log"}
+
+
+def log_keep_days(settings: dict) -> int:
+    watcher = settings.get("Watcher") if isinstance(settings.get("Watcher"), dict) else {}
+    try:
+        value = int(watcher.get("log_keep_days") if watcher.get("log_keep_days") is not None else 365)
+    except (TypeError, ValueError):
+        value = 365
+    return value if value >= 0 else 365
+
+
+def prune_service_logs(directory: Path, keep_days: int, now: float | None = None) -> list[Path]:
+    """Delete rotated service logs older than ``keep_days``. The active logs stay.
+
+    NSSM renames a log to ``watch_stdout.log.YYYYMMDDHHMMSS`` when the service
+    starts. ``keep_days`` of 0 keeps every file.
+    """
+    if keep_days <= 0 or not directory.is_dir():
+        return []
+    cutoff = (time.time() if now is None else now) - keep_days * 86400
+    removed: list[Path] = []
+    try:
+        entries = list(directory.iterdir())
+    except OSError as exc:
+        logger.warning("could not list service logs in %s: %s", directory, exc)
+        return []
+    for path in entries:
+        name = path.name
+        if name in _ACTIVE_SERVICE_LOGS or not path.is_file():
+            continue
+        if not (name.startswith("watch_stdout.log.") or name.startswith("watch_stderr.log.")):
+            continue
+        try:
+            if path.stat().st_mtime >= cutoff:
+                continue
+            path.unlink()
+        except OSError:
+            logger.warning("could not remove old service log %s", path, exc_info=True)
+            continue
+        removed.append(path)
+    return removed
+
+
 def poll_sec(settings: dict) -> float:
     watcher = settings.get("Watcher") if isinstance(settings.get("Watcher"), dict) else {}
     try:
@@ -467,6 +511,9 @@ def watch(settings: dict | None = None, *, once: bool = False, state_path: Path 
     state = load_watch_state(path)
     logger.info("watching import folders (poll %ss)", poll_sec(data))
     log_watched_folders(data)
+    removed = prune_service_logs(Path.cwd() / "_logs", log_keep_days(data))
+    if removed:
+        logger.info("removed %s service log(s) older than %s days", len(removed), log_keep_days(data))
     while True:
         scan_once(data, state, process=process)
         save_watch_state(state, path)
