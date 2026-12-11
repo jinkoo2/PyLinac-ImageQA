@@ -155,6 +155,10 @@ class ScanWorker(QThread):
                 {"series": rows, "reused": stats.get("reused", 0), "read": stats.get("read", 0)}
             )
         except Exception as exc:
+            from .events import notify_event
+            from .settings import load_settings
+
+            notify_event(load_settings(), "error", "Import scan failed", str(exc))
             self.failed.emit(str(exc))
 
 
@@ -200,6 +204,9 @@ class ImportWorker(QThread):
                 cases.append(case)
             self.finished_ok.emit(cases, problems)
         except Exception as exc:
+            from .events import notify_event
+
+            notify_event(self.settings, "error", "Import failed", str(exc))
             self.failed.emit(str(exc))
 
 

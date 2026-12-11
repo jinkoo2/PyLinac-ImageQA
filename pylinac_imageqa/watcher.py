@@ -398,6 +398,21 @@ def notify_processing_error(
     source: str = "",
 ) -> None:
     """Email the machine's users. A missing address or mail server is only logged."""
+    from .events import notify_event
+
+    detail = "\n".join(
+        part
+        for part in (
+            f"Machine: {device_name}" if device_name else "",
+            f"Phantom: {phantom}" if phantom else "",
+            f"Date: {when}" if when else "",
+            f"Case folder: {folder}" if folder else "",
+            f"Source folder: {source}" if source else "",
+            message,
+        )
+        if part
+    )
+    notify_event(settings, "error", "Processing failed", detail)
     if not device:
         logger.info("processing error not emailed: machine was not identified")
         return
@@ -566,8 +581,11 @@ def scan_once(settings: dict, state: dict, process=None) -> list[Path]:
                 if previous == count and count > 0:
                     try:
                         runner(child, settings)
-                    except Exception:
+                    except Exception as exc:
                         logger.exception("failed processing %s", child)
+                        from .events import notify_event
+
+                        notify_event(settings, "error", f"Failed processing {child.name}", str(exc))
                     done.add(token)
                     pending.pop(token, None)
                     handled.append(child)
@@ -626,6 +644,8 @@ def log_watched_folders(settings: dict) -> None:
 
 def watch(settings: dict | None = None, *, once: bool = False, state_path: Path | None = None, process=None) -> None:
     """Poll watched import folders until interrupted."""
+    from .events import EVENT_ERROR, EVENT_SERVICE_CRASH, EVENT_SERVICE_START, EVENT_SERVICE_STOP, notify_event
+
     data = settings if settings is not None else load_settings()
     path = Path(state_path) if state_path else watch_state_path()
     state = load_watch_state(path)
@@ -634,9 +654,26 @@ def watch(settings: dict | None = None, *, once: bool = False, state_path: Path 
     removed = prune_service_logs(Path.cwd() / "_logs", log_keep_days(data))
     if removed:
         logger.info("removed %s service log(s) older than %s days", len(removed), log_keep_days(data))
-    while True:
-        scan_once(data, state, process=process)
-        save_watch_state(state, path)
-        if once:
-            return
-        time.sleep(poll_sec(data))
+    notify_event(data, EVENT_SERVICE_START, "The import watcher is running.")
+    outcome = "stop"
+    try:
+        while True:
+            try:
+                scan_once(data, state, process=process)
+            except Exception as exc:
+                logger.exception("watch scan failed")
+                notify_event(data, EVENT_ERROR, "Watch scan failed", str(exc))
+            save_watch_state(state, path)
+            if once:
+                return
+            time.sleep(poll_sec(data))
+    except KeyboardInterrupt:
+        raise
+    except Exception as exc:
+        outcome = "crash"
+        logger.exception("watcher crashed")
+        notify_event(data, EVENT_SERVICE_CRASH, "The import watcher stopped because of an error.", str(exc))
+        raise
+    finally:
+        if outcome == "stop":
+            notify_event(data, EVENT_SERVICE_STOP, "The import watcher has stopped.")

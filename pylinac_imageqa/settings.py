@@ -191,6 +191,19 @@ def _email_settings(raw: dict) -> dict:
     }
 
 
+def _event_settings(raw: dict) -> dict:
+    """Which app events are sent, and where. SMTP itself stays under Email."""
+    block = raw.get("Events") if isinstance(raw.get("Events"), dict) else {}
+    return {
+        "email": str(block.get("email") or "").strip(),
+        "webhook_url": str(block.get("webhook_url") or "").strip(),
+        "error": as_bool(block.get("error"), False),
+        "service_start": as_bool(block.get("service_start"), False),
+        "service_stop": as_bool(block.get("service_stop"), False),
+        "service_crash": as_bool(block.get("service_crash"), False),
+    }
+
+
 def _watcher_settings(raw: dict) -> dict:
     block = raw.get("Watcher") if isinstance(raw.get("Watcher"), dict) else {}
     try:
@@ -336,6 +349,7 @@ def normalize(data: dict | None) -> dict:
     raw["Machines"] = machines
     raw["Phantoms"] = phantoms
     raw["Email"] = _email_settings(raw)
+    raw["Events"] = _event_settings(raw)
     raw["Watcher"] = _watcher_settings(raw)
     return raw
 
@@ -396,6 +410,7 @@ def save_settings(data: dict, path: Path | None = None) -> None:
     existing["Machines"] = cleaned["Machines"]
     existing["Phantoms"] = cleaned["Phantoms"]
     existing["Email"] = cleaned["Email"]
+    existing["Events"] = cleaned["Events"]
     existing["Watcher"] = cleaned["Watcher"]
     path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
 

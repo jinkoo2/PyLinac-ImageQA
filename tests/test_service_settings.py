@@ -1,6 +1,39 @@
 from pylinac_imageqa.settings import normalize
 
 
+def test_events_default_off():
+    data = normalize({})
+    assert data["Events"] == {
+        "email": "",
+        "webhook_url": "",
+        "error": False,
+        "service_start": False,
+        "service_stop": False,
+        "service_crash": False,
+    }
+
+
+def test_events_are_kept():
+    data = normalize(
+        {
+            "Events": {
+                "email": " oncall@hospital.edu ",
+                "webhook_url": "https://chat.googleapis.com/v1/spaces/AAA/messages",
+                "error": "yes",
+                "service_start": 1,
+                "service_stop": False,
+                "service_crash": "on",
+            }
+        }
+    )
+    assert data["Events"]["email"] == "oncall@hospital.edu"
+    assert data["Events"]["webhook_url"].startswith("https://chat.googleapis.com/")
+    assert data["Events"]["error"] is True
+    assert data["Events"]["service_start"] is True
+    assert data["Events"]["service_stop"] is False
+    assert data["Events"]["service_crash"] is True
+
+
 def test_watch_and_auto_process_default_off():
     data = normalize(
         {

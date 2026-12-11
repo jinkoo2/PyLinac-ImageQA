@@ -38,6 +38,25 @@ logger = logging.getLogger(__name__)
 APP_TITLE = "Pylinac-ImageQA"
 
 
+def _install_exception_notify() -> None:
+    """Email and webhook an exception that escapes the window."""
+    import sys
+
+    previous = sys.excepthook
+
+    def hook(exc_type, value, traceback):
+        try:
+            from .events import notify_event
+            from .settings import load_settings
+
+            notify_event(load_settings(), "error", exc_type.__name__, str(value))
+        except Exception:
+            pass
+        previous(exc_type, value, traceback)
+
+    sys.excepthook = hook
+
+
 class AnalyzeWorker(QThread):
     log_line = pyqtSignal(str)
     finished_ok = pyqtSignal(str)
@@ -55,6 +74,9 @@ class AnalyzeWorker(QThread):
             self.finished_ok.emit(folder)
         except Exception as exc:
             logger.exception("analysis failed")
+            from .events import notify_event
+
+            notify_event(self.settings, "error", "Analysis failed", str(exc))
             self.failed.emit(str(exc))
 
 
@@ -72,6 +94,9 @@ class DocuFormsWorker(QThread):
             self.finished_ok.emit(submit_case(self.case, self.settings))
         except Exception as exc:
             logger.exception("DocuForms push failed")
+            from .events import notify_event
+
+            notify_event(self.settings, "error", "DocuForms push failed", str(exc))
             self.failed.emit(str(exc))
 
 
@@ -691,6 +716,7 @@ class MainWindow(QMainWindow):
 
 
 def run_app() -> int:
+    _install_exception_notify()
     app = QApplication.instance() or QApplication([])
     try:
         import ctypes

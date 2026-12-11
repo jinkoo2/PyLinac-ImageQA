@@ -79,6 +79,14 @@
     "port": 25,
     "enable_ssl": false
   },
+  "Events": {
+    "email": "",
+    "webhook_url": "",
+    "error": false,
+    "service_start": false,
+    "service_stop": false,
+    "service_crash": false
+  },
   "Watcher": {
     "poll_sec": 15,
     "import_keep_months": 6

@@ -367,6 +367,30 @@ class SettingsDialog(QDialog):
         form.addRow("Output folder", output_row)
         form.addRow("Config folder", config_row)
         form.addRow("Users folder", users_row)
+        events = self._settings.get("Events") if isinstance(self._settings.get("Events"), dict) else {}
+        self.event_email = QLineEdit(str(events.get("email") or ""))
+        self.event_email.setPlaceholderText("physics@hospital.edu, oncall@hospital.edu")
+        self.event_webhook = QLineEdit(str(events.get("webhook_url") or ""))
+        self.event_webhook.setPlaceholderText("https://chat.googleapis.com/v1/spaces/...")
+        self.event_error = QCheckBox("Errors")
+        self.event_error.setChecked(as_bool(events.get("error")))
+        self.event_start = QCheckBox("Service started")
+        self.event_start.setChecked(as_bool(events.get("service_start")))
+        self.event_stop = QCheckBox("Service stopped")
+        self.event_stop.setChecked(as_bool(events.get("service_stop")))
+        self.event_crash = QCheckBox("Service crashed")
+        self.event_crash.setChecked(as_bool(events.get("service_crash")))
+        event_checks = QWidget()
+        event_row = QHBoxLayout(event_checks)
+        event_row.setContentsMargins(0, 0, 0, 0)
+        event_row.addWidget(self.event_error)
+        event_row.addWidget(self.event_start)
+        event_row.addWidget(self.event_stop)
+        event_row.addWidget(self.event_crash)
+        event_row.addStretch(1)
+        form.addRow("Event email", self.event_email)
+        form.addRow("Webhook URL", self.event_webhook)
+        form.addRow("Notify", event_checks)
 
         row_buttons = QHBoxLayout()
         row_buttons.addWidget(add_row)
@@ -384,7 +408,11 @@ class SettingsDialog(QDialog):
             "to use _configs beside the exe, or the configs shipped with the app "
             "when running from source. Users folder is where each "
             "person's email and My Machines are stored. Leave it blank to use _users "
-            "beside the exe, or the project _users folder when running from source. Watch turns on automatic "
+            "beside the exe, or the project _users folder when running from source. "
+            "Event email and the webhook receive the checked app events. "
+            "The webhook is a Google Chat incoming webhook, or any URL that accepts "
+            "a JSON message with a text field. SMTP host and from address are on the Service tab. "
+            "Watch turns on automatic "
             "processing for that machine when the app is started with --mode service."
         )
         hint.setWordWrap(True)
@@ -949,6 +977,14 @@ class SettingsDialog(QDialog):
                 "host": self.email_host.text().strip(),
                 "port": self.email_port.value(),
                 "enable_ssl": self.email_ssl.isChecked(),
+            },
+            "Events": {
+                "email": self.event_email.text().strip(),
+                "webhook_url": self.event_webhook.text().strip(),
+                "error": self.event_error.isChecked(),
+                "service_start": self.event_start.isChecked(),
+                "service_stop": self.event_stop.isChecked(),
+                "service_crash": self.event_crash.isChecked(),
             },
             "Watcher": {
                 "poll_sec": self.poll_sec.value(),
