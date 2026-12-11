@@ -14,7 +14,12 @@ VIEWER_DIR = "_viewer"
 
 
 def viewer_executable(settings: dict) -> str:
-    return str(settings.get("ImageLabeler3D") or "").strip()
+    explicit = str(settings.get("ImageLabeler3D") or "").strip()
+    if explicit:
+        return explicit
+    from .settings import LABELER_3D, labeler_executable
+
+    return labeler_executable(LABELER_3D)
 
 
 def launch_viewer(settings: dict, files: list[str], folder: Path | None = None) -> subprocess.Popen:
@@ -23,7 +28,7 @@ def launch_viewer(settings: dict, files: list[str], folder: Path | None = None) 
     if not exe.is_file():
         raise FileNotFoundError(
             "Image Labeler 3D was not found.\n"
-            "Set ImageLabeler3D in settings.json to ImageLabeler3D.exe."
+            "Click View Image and select ImageLabeler3D.exe."
         )
     paths = [path for path in files if Path(path).is_file()]
     if not paths:

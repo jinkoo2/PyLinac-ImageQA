@@ -683,7 +683,8 @@ class MainWindow(QMainWindow):
             "After a Jaw Calibration analysis, View Image also draws the detected points. "
             "View Baseline Case opens the baseline workspace named by baseline_case_file "
             "in that config's data folder. "
-            "The paths are ImageLabeler3D and ImageLabeler2D in settings.json.\n\n"
+            "Image Labeler paths are stored in local.json beside the program. "
+            "View Image asks you to select the program when that file or the executable is missing.\n\n"
             "A 3D image uses CatPhan when that is the only 3D phantom. "
             "A 2D image uses the series description when it names the phantom; otherwise choose one on the case.",
         )

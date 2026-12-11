@@ -36,6 +36,7 @@ from .dicom_tags import show_dicom_tags
 from .moments import format_image_moments
 from .preview import auto_window, equalize, load_preview, load_volume, source_preview_file, to_uint8
 from .technique import TechniqueItem, render_detail_html, technique_lines
+from .labeler_prompt import settings_with_labeler
 from .viewer_2d import launch_viewer as launch_viewer_2d
 from .viewer_3d import launch_viewer as launch_viewer_3d
 
@@ -649,11 +650,15 @@ class CasePage(QWidget):
                 "This phantom config has no baseline case workspace.",
             )
             return
+        settings = settings_with_labeler(self, self.settings, 2)
+        if settings is None:
+            return
+        self.settings = settings
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             from .viewer_2d import launch_workspace
 
-            launch_workspace(self.settings, path)
+            launch_workspace(settings, path)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             QMessageBox.critical(self, "View Baseline Case", str(exc))
         finally:
@@ -664,10 +669,15 @@ class CasePage(QWidget):
         if not files:
             QMessageBox.information(self, "View Image", "No DICOM file is available for this case.")
             return
+        dim = 3 if int(self.case.dim) == 3 else 2
+        settings = settings_with_labeler(self, self.settings, dim)
+        if settings is None:
+            return
+        self.settings = settings
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            if int(self.case.dim) == 3:
-                launch_viewer_3d(self.settings, files, self.case.folder)
+            if dim == 3:
+                launch_viewer_3d(settings, files, self.case.folder)
                 return
             result = self._read_result()
             centers = result.get("centers_mm") if isinstance(result, dict) else None
@@ -685,9 +695,9 @@ class CasePage(QWidget):
                 else:
                     from .phantoms.jawcalbbmvopen import open_result_in_labeler
 
-                open_result_in_labeler(self.settings, path, result, self.case.folder)
+                open_result_in_labeler(settings, path, result, self.case.folder)
                 return
-            launch_viewer_2d(self.settings, files, self.case.folder)
+            launch_viewer_2d(settings, files, self.case.folder)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             QMessageBox.critical(self, "View Image", str(exc))
         finally:

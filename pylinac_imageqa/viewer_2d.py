@@ -17,7 +17,12 @@ RESULT_NAME = "result_image.json"
 
 
 def viewer_executable(settings: dict) -> str:
-    return str(settings.get("ImageLabeler2D") or "").strip()
+    explicit = str(settings.get("ImageLabeler2D") or "").strip()
+    if explicit:
+        return explicit
+    from .settings import LABELER_2D, labeler_executable
+
+    return labeler_executable(LABELER_2D)
 
 
 def launch_viewer(settings: dict, files: list[str], folder: Path | None = None) -> subprocess.Popen:
@@ -26,7 +31,7 @@ def launch_viewer(settings: dict, files: list[str], folder: Path | None = None) 
     if not exe.is_file():
         raise FileNotFoundError(
             "Image Labeler 2D was not found.\n"
-            "Set ImageLabeler2D in settings.json to ImageLabeler2D.exe."
+            "Click View Image and select ImageLabeler2D.exe."
         )
     paths = [path for path in files if Path(path).is_file()]
     if not paths:
@@ -41,7 +46,7 @@ def launch_workspace(settings: dict, workspace: Path) -> subprocess.Popen:
     if not exe.is_file():
         raise FileNotFoundError(
             "Image Labeler 2D was not found.\n"
-            "Set ImageLabeler2D in settings.json to ImageLabeler2D.exe."
+            "Click View Image and select ImageLabeler2D.exe."
         )
     path = Path(workspace)
     if not path.is_file():

@@ -30,6 +30,7 @@ from PyQt5.QtWidgets import (
 from .cases import import_copy_count, store_imported_case
 from .dicom_dump import first_dicom_file
 from .icons import app_icon, set_button_icon
+from .labeler_prompt import settings_with_labeler
 from .dicom_scan import parse_named_child_folders
 from .dicom_tags import show_dicom_tags
 from .folders import archive_import_files, delete_folders, delete_import_files, find_empty_folders
@@ -525,6 +526,10 @@ class ImportDialog(QDialog):
             QMessageBox.information(self, "View Image", "No DICOM file is available for this image.")
             return
         dim = 3 if int(series.get("dim") or 2) == 3 else 2
+        settings = settings_with_labeler(self, self._settings, dim)
+        if settings is None:
+            return
+        self._settings = settings
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             if dim == 3:
@@ -532,7 +537,7 @@ class ImportDialog(QDialog):
             else:
                 from .viewer_2d import launch_viewer
 
-            launch_viewer(self._settings, files, preview_folder(files))
+            launch_viewer(settings, files, preview_folder(files))
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             QMessageBox.critical(self, "View Image", str(exc))
         finally:

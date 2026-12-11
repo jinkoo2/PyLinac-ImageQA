@@ -77,8 +77,6 @@ def test_launch_viewer_passes_the_project(tmp_path: Path, monkeypatch):
     assert seen["cmd"][2].endswith("vtk_image_labeler_3d.project.json")
 
 
-def test_settings_keep_the_viewer_path():
-    data = normalize({})
-    assert data["ImageLabeler3D"].endswith("ImageLabeler3D.exe")
-    custom = normalize({"ImageLabeler3D": r"C:\apps\ImageLabeler3D.exe"})
-    assert custom["ImageLabeler3D"] == r"C:\apps\ImageLabeler3D.exe"
+def test_settings_leave_the_labeler_path_out():
+    assert "ImageLabeler3D" not in normalize({})
+    assert "ImageLabeler3D" not in normalize({"ImageLabeler3D": r"C:\apps\ImageLabeler3D.exe"})

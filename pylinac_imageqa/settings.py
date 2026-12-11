@@ -16,8 +16,9 @@ STAMP_IMPORT_REGEX = (
 )
 DEFAULT_IMPORT_PATTERNS = [DEFAULT_IMPORT_REGEX, STAMP_IMPORT_REGEX]
 DEFAULT_DOCUFORMS_URL = "https://roweb3.uhmc.sbuh.stonybrook.edu:9001"
-DEFAULT_IMAGE_LABELER_3D = r"D:\MachineQA\tools\ImageLabeler3D-windows-x64\ImageLabeler3D.exe"
-DEFAULT_IMAGE_LABELER_2D = r"D:\MachineQA\tools\ImageLabeler2D-windows-x64\ImageLabeler2D.exe"
+LABELER_2D = "ImageLabeler2D"
+LABELER_3D = "ImageLabeler3D"
+_LABELER_FILES = {LABELER_2D: "ImageLabeler2D.exe", LABELER_3D: "ImageLabeler3D.exe"}
 DEFAULT_IMPORT_KEEP_MONTHS = 6
 
 DEFAULT_PHANTOMS = [
@@ -71,6 +72,59 @@ def settings_path() -> Path:
 
 def sample_path() -> Path:
     return project_root() / "settings.sample.json"
+
+
+def app_directory() -> Path:
+    """Folder that holds this installation: beside the exe, or the project folder."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return project_root()
+
+
+def local_settings_path() -> Path:
+    """Machine-specific paths, kept out of the shared settings.json."""
+    return app_directory() / "local.json"
+
+
+def load_local_settings() -> dict:
+    path = local_settings_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_local_settings(data: dict) -> None:
+    path = local_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def remember_labeler(key: str, path: str) -> None:
+    """Store one Image Labeler executable in local.json."""
+    data = load_local_settings()
+    data[key] = str(path)
+    save_local_settings(data)
+
+
+def labeler_executable(key: str) -> str:
+    """Image Labeler path from local.json, or tools/<exe> beside the program.
+
+    A saved path that does not exist is ignored so the user can choose again.
+    """
+    saved = str(load_local_settings().get(key) or "").strip()
+    if saved and Path(saved).is_file():
+        return saved
+    name = _LABELER_FILES.get(key)
+    if not name:
+        return ""
+    bundled = app_directory() / "tools" / name
+    if bundled.is_file():
+        return str(bundled)
+    return ""
 
 
 def import_patterns(value) -> list[str]:
@@ -243,8 +297,8 @@ def normalize(data: dict | None) -> dict:
     raw["ConfigFolder"] = str(raw.get("ConfigFolder") or "").strip()
     raw["UsersFolder"] = str(raw.get("UsersFolder") or "").strip()
     raw["DocuFormsUrl"] = str(raw.get("DocuFormsUrl") or DEFAULT_DOCUFORMS_URL).strip()
-    raw["ImageLabeler3D"] = str(raw.get("ImageLabeler3D") or DEFAULT_IMAGE_LABELER_3D).strip()
-    raw["ImageLabeler2D"] = str(raw.get("ImageLabeler2D") or DEFAULT_IMAGE_LABELER_2D).strip()
+    raw.pop("ImageLabeler3D", None)
+    raw.pop("ImageLabeler2D", None)
     raw.pop("PylinacGuiDir", None)
     raw["Machines"] = machines
     raw["Phantoms"] = phantoms
@@ -302,8 +356,8 @@ def save_settings(data: dict, path: Path | None = None) -> None:
         existing["DocuFormsUrl"] = cleaned["DocuFormsUrl"]
     elif not str(existing.get("DocuFormsUrl") or "").strip():
         existing["DocuFormsUrl"] = cleaned["DocuFormsUrl"]
-    existing["ImageLabeler3D"] = cleaned["ImageLabeler3D"]
-    existing["ImageLabeler2D"] = cleaned["ImageLabeler2D"]
+    existing.pop("ImageLabeler3D", None)
+    existing.pop("ImageLabeler2D", None)
     existing.pop("PylinacGuiDir", None)
     existing["Machines"] = cleaned["Machines"]
     existing["Phantoms"] = cleaned["Phantoms"]

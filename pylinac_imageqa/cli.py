@@ -78,6 +78,43 @@ def prepare_argv(argv: list[str] | None = None) -> list[str]:
     return out
 
 
+def _bind_console_streams() -> None:
+    sys.stdout = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+    sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+
+
+def connect_parent_console(argv: list[str] | None = None) -> bool:
+    """Show text in the command prompt that started a windowed exe.
+
+    The packaged program has no console, so ``--help`` would otherwise be
+    discarded. Attaching the parent console prints into that prompt.
+    Double-clicking the exe does not create one. A help request with no
+    parent console opens its own.
+    """
+    if sys.stdout is not None and sys.stderr is not None:
+        return False
+    if os.name != "nt":
+        return False
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    try:
+        kernel.AttachConsole.argtypes = (ctypes.c_uint32,)
+        kernel.AttachConsole.restype = ctypes.c_int
+        kernel.AllocConsole.argtypes = ()
+        kernel.AllocConsole.restype = ctypes.c_int
+    except AttributeError:
+        pass
+    attached = bool(kernel.AttachConsole(0xFFFFFFFF))
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    if not attached and any(token in ("-h", "--help") for token in tokens):
+        attached = bool(kernel.AllocConsole())
+    if not attached:
+        return False
+    _bind_console_streams()
+    return True
+
+
 def _ensure_stdio() -> None:
     """A windowed binary has no console, so stdout and stderr start as None."""
     if sys.stdout is None:
@@ -87,6 +124,7 @@ def _ensure_stdio() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    connect_parent_console(list(sys.argv[1:] if argv is None else argv))
     _ensure_stdio()
     parser = argparse.ArgumentParser(
         prog="pylinac-imageqa",
