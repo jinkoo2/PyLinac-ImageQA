@@ -3,8 +3,10 @@
 The form id is pylinac_imageqa_{site}_{device}_{phantom}. The form is created
 the first time that combination is pushed, and its layout is updated when the
 HTML changes. CatPhan results are grouped into sections and tables. Analysis
-warnings are not submitted. The submission includes the pylinac version,
-result.pdf when it exists, and the analyzed PNG images.
+warnings are not submitted. The submission includes the pylinac version
+for analyses that use Pylinac. Jaw calibration analyses leave that version
+out of the form and the PDF. result.pdf is attached when it exists, along
+with the analyzed PNG images.
 """
 
 from __future__ import annotations
@@ -536,6 +538,15 @@ def jawcal_10x10_values(result: dict) -> dict:
     return values
 
 
+def _is_custom_jawcal(case: ImageCase, result: dict | None) -> bool:
+    """Jaw calibration analyses are not Pylinac algorithms."""
+    names = (
+        str(case.phantom or "").strip().lower(),
+        str((result or {}).get("analysis_type") or "").strip().lower(),
+    )
+    return any(name.startswith("jawcalbb") for name in names)
+
+
 def submission_values(case: ImageCase, result: dict) -> dict:
     values = {
         "performed_at": _performed_at(case),
@@ -543,8 +554,9 @@ def submission_values(case: ImageCase, result: dict) -> dict:
         "site": case.site or "",
         "device": case.device_name or case.device or "",
         "phantom": case.phantom or "",
-        "pylinac_version": pylinac_version(),
     }
+    if not _is_custom_jawcal(case, result):
+        values["pylinac_version"] = pylinac_version()
     if _is_catphan(result):
         extra = catphan_values(result)
     elif _is_planar(result):
@@ -1160,7 +1172,6 @@ def jawcal_form_html(title: str, values: dict, result: dict) -> str:
         ("site", "Site", "text", "col-md-4"),
         ("device", "Device", "text", "col-md-4"),
         ("phantom", "Phantom", "text", "col-md-4"),
-        ("pylinac_version", "Pylinac version", "text", "col-md-4"),
     ]
     case = "".join(
         _labeled(field_id, label, kind, col)
@@ -1238,7 +1249,6 @@ def jawcal_10x10_form_html(title: str, values: dict, result: dict) -> str:
         ("site", "Site", "text", "col-md-4"),
         ("device", "Device", "text", "col-md-4"),
         ("phantom", "Phantom", "text", "col-md-4"),
-        ("pylinac_version", "Pylinac version", "text", "col-md-4"),
     ]
     case = "".join(
         _labeled(field_id, label, kind, col)

@@ -3,8 +3,10 @@ import io
 import json
 import os
 import shutil
+from datetime import datetime
 from pathlib import Path
 
+from pylinac import __version__ as PYLINAC_VERSION
 from pylinac.core import pdf
 from reportlab.lib.units import cm
 from reportlab.pdfbase.pdfmetrics import stringWidth
@@ -88,8 +90,39 @@ def _save_main_image(phantom, data: io.BytesIO) -> None:
     phantom.save_analyzed_image(data)
 
 
-def publish_planar_pdf(phantom, output_dir, config, notes, metadata, log_message) -> None:
-    """Write a planar PDF with a smaller results font that stays on the page."""
+class ReportCanvas(pdf.PylinacCanvas):
+    """Pylinac's report page. Custom analyses can leave the Pylinac version off the footer."""
+
+    def __init__(self, *args, credit_pylinac: bool = True, **kwargs):
+        self._credit_pylinac = credit_pylinac
+        super().__init__(*args, **kwargs)
+
+    def _generate_pylinac_template_theme(self) -> None:
+        self.canvas.drawImage(
+            self._logo,
+            1 * cm,
+            26.5 * cm,
+            width=5 * cm,
+            height=3 * cm,
+            mask="auto",
+            preserveAspectRatio=True,
+        )
+        self.canvas.line(1 * cm, 26.5 * cm, 20 * cm, 26.5 * cm)
+        self.add_text(text=self._title, location=(7, 28), font_size=24)
+        date = datetime.now().strftime("%B %d, %Y, %H:%M")
+        if self._credit_pylinac:
+            footer = f"Generated with Pylinac v{PYLINAC_VERSION} on {date}"
+        else:
+            footer = f"Generated on {date}"
+        self.add_text(footer, location=(0.5, 0.5), font_size=8)
+
+
+def publish_planar_pdf(phantom, output_dir, config, notes, metadata, log_message, *, credit_pylinac: bool = True) -> None:
+    """Write a planar PDF with a smaller results font that stays on the page.
+
+    ``credit_pylinac`` is false for analyses that do not use Pylinac, so the
+    footer does not say the report was generated with Pylinac.
+    """
     result_pdf = os.path.join(output_dir, "result.pdf")
     log_message(f"Saving result PDF: {result_pdf}")
     params = config.get("publish_pdf_params") or {}
@@ -98,11 +131,12 @@ def publish_planar_pdf(phantom, output_dir, config, notes, metadata, log_message
     except (TypeError, ValueError):
         font_size = RESULTS_FONT_SIZE
     logo = resolve_logo(params.get("logo"))
-    canvas = pdf.PylinacCanvas(
+    canvas = ReportCanvas(
         result_pdf,
         page_title=f"{phantom.common_name} Phantom Analysis",
         metadata=metadata,
         logo=logo,
+        credit_pylinac=credit_pylinac,
     )
     lines = planar_result_lines(phantom, font_size=font_size)
     origin = results_origin_cm(metadata, font_size)

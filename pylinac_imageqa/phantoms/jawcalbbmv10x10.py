@@ -645,6 +645,7 @@ def run_analysis(device_id, input_file, output_dir, config, notes, metadata, log
         notes=notes,
         metadata=metadata,
         log_message=log_message,
+        credit_pylinac=False,
     )
     text_path = output / "result.txt"
     log_message(f"Saving result TXT: {text_path}")

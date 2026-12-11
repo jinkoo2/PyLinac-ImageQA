@@ -361,6 +361,59 @@ def test_fc2_form_uses_field_and_offset_sections():
     assert "warnings" not in html.lower()
 
 
+def _pdf_text(path: Path) -> str:
+    import base64
+    import re
+    import zlib
+
+    data = path.read_bytes()
+    chunks: list[bytes] = []
+    for match in re.finditer(rb"stream\r?\n(.*?)endstream", data, re.S):
+        raw = match.group(1).strip()
+        if raw.endswith(b"~>"):
+            raw = base64.a85decode(raw, adobe=True)
+        try:
+            raw = zlib.decompress(raw)
+        except zlib.error:
+            pass
+        chunks.append(raw)
+    return b"\n".join(chunks).decode("latin1", errors="ignore")
+
+
+def test_jawcal_pdf_footer_does_not_name_pylinac(tmp_path: Path):
+    from PIL import Image
+
+    from pylinac_imageqa.phantoms.helper import publish_planar_pdf
+
+    logo = tmp_path / "logo.png"
+    Image.new("RGB", (8, 8), "white").save(logo)
+
+    class Report:
+        common_name = "Jaw Calibration"
+
+        def results(self, as_list=False):
+            lines = ["Outer side"]
+            return lines if as_list else "\n".join(lines)
+
+        def save_analyzed_image(self, target):
+            data = logo.read_bytes()
+            target.write(data)
+            target.seek(0)
+
+    publish_planar_pdf(
+        Report(),
+        tmp_path,
+        {"publish_pdf_params": {"logo": str(logo)}},
+        "",
+        {"Performed By": "jkim20"},
+        lambda _message: None,
+        credit_pylinac=False,
+    )
+    text = _pdf_text(tmp_path / "result.pdf")
+    assert "Generated on " in text
+    assert "Pylinac v" not in text
+
+
 def test_submission_includes_pylinac_version_and_skips_the_config():
     values = submission_values(
         _case(),
@@ -561,6 +614,7 @@ def test_jawcal_values_are_rounded_and_named_like_the_catphan_rows():
     assert values["registration_angle_deg"] == 0.251
     assert "device_id" not in values
     assert not any(key.startswith("config") for key in values)
+    assert "pylinac_version" not in values
     assert overall_result(values) == "FAIL"
 
 
@@ -583,6 +637,7 @@ def test_jawcal_form_uses_sections_with_one_input_per_field():
         assert heading in html
     assert "input-group" in html
     assert "colorImageQaPassFail" in html
+    assert "Pylinac version" not in html
     ids = re.findall(r'<input[^>]*\bid="([^"]+)"', html)
     assert [key for key, count in Counter(ids).items() if count > 1] == []
     assert sorted(ids) == sorted(values)
@@ -630,6 +685,7 @@ def test_jawcal_10x10_form_title_values_and_layout():
     assert values["field_size_y_difference"] == 1.44
     assert values["edge_level_percent"] == 50.0
     assert values["center_offset"] == 0.44
+    assert "pylinac_version" not in values
     assert overall_result(values) == "FAIL"
     html = form_html(form_title(case), values, result)
     for heading in ("Summary", "Radiation Field Edges from CTR (mm)", "Radiation Field Size (mm)", "Center BB Offset (mm)"):
@@ -637,4 +693,5 @@ def test_jawcal_10x10_form_title_values_and_layout():
     ids = re.findall(r'<input[^>]*\bid="([^"]+)"', html)
     assert [key for key, count in Counter(ids).items() if count > 1] == []
     assert "Y2 (Gantry)" in html
+    assert "Pylinac version" not in html
     assert sorted(ids) == sorted(values)

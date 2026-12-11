@@ -130,3 +130,9 @@ def test_docuforms_values_and_title():
     assert _PHANTOM_TITLES["jawcalbbkv"] == "kV Image Geometry Check (JawCalBBkV)"
     html = form_html("ImageQA PFCC TrueBeamSH kV Image Geometry Check (JawCalBBkV)", values, result)
     assert "Outer BB Square Sides (mm)" in html
+    from pylinac_imageqa.cases import ImageCase
+    from pylinac_imageqa.docuforms import submission_values
+
+    submitted = submission_values(ImageCase(phantom="JawCalBBkV"), result)
+    assert "pylinac_version" not in submitted
+    assert "Pylinac version" not in form_html("ImageQA", submitted, result)
