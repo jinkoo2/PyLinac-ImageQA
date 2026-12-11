@@ -13,7 +13,7 @@ from pathlib import Path
 from .case_index import remember_case
 from .cases import ImageCase, dicom_files_in_case, files_indicate_analyzed, prepare_inputs, write_case
 from .dicom_scan import acquisition_date, replace_performed_year
-from .settings import canonical_phantom_id, load_settings, output_dir
+from .settings import canonical_phantom_id, load_settings, output_dir, site_logo_file
 
 logger = logging.getLogger(__name__)
 ENV_CONFIG = "PYLINAC_IMAGEQA_CONFIG_DIR"
@@ -400,6 +400,9 @@ def run_case(case: ImageCase, settings: dict, log) -> None:
     config = json.loads(config_path.read_text(encoding="utf-8"))
     pdf = config.setdefault("publish_pdf_params", {})
     pdf["open_file"] = False
+    logo = site_logo_file(settings, case.site)
+    if logo:
+        pdf["logo"] = logo
     metadata = pdf.setdefault("metadata", {})
     metadata["Performed By"] = case.performed_by
     metadata["Performed Date"] = case.performed_date

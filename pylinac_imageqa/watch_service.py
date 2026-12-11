@@ -9,8 +9,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from .settings import ENV_SETTINGS, project_root, settings_path
-from .users import ENV_USERS, users_dir
+from .settings import ENV_SETTINGS, SettingsError, load_settings, project_root, settings_path
 
 DEFAULT_SERVICE_NAME = "PylinacImageQA"
 DEFAULT_DISPLAY_NAME = "Pylinac-ImageQA"
@@ -28,7 +27,6 @@ class WatchServicePlan:
     app_parameters: str = ""
     app_directory: str = ""
     settings_file: str = ""
-    users_folder: str = ""
     account: str = ""
     password: str = ""
     start_after: bool = True
@@ -155,20 +153,15 @@ def default_plan() -> WatchServicePlan:
         app_parameters=default_app_parameters(program),
         app_directory=str(app),
         settings_file=str(settings if settings.is_file() else app / "settings.json"),
-        users_folder=str(users_dir()),
         account=default_account(),
     )
 
 
 def app_environment_extra(plan: WatchServicePlan) -> str:
-    lines: list[str] = []
     settings = plan.settings_file.strip()
-    if settings:
-        lines.append(f"{ENV_SETTINGS}={settings}")
-    users = plan.users_folder.strip()
-    if users:
-        lines.append(f"{ENV_USERS}={users}")
-    return "\n".join(lines)
+    if not settings:
+        return ""
+    return f"{ENV_SETTINGS}={settings}"
 
 
 def log_paths(app_directory: str) -> tuple[str, str]:
@@ -245,14 +238,17 @@ def install_watch_service(plan: WatchServicePlan) -> tuple[bool, str]:
     settings_file = Path(plan.settings_file.strip())
     if not settings_file.is_file():
         return False, f"Settings file was not found:\n{settings_file}"
-    users_text = plan.users_folder.strip()
-    if not users_text:
-        return False, "Users folder was not set."
-    users_folder = Path(users_text)
     try:
-        users_folder.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        return False, f"Could not create users folder {users_folder}: {exc}"
+        settings = load_settings(settings_file)
+    except SettingsError as exc:
+        return False, str(exc)
+    users_text = str(settings.get("UsersFolder") or "").strip()
+    if users_text:
+        users_folder = Path(users_text)
+        try:
+            users_folder.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return False, f"Could not create users folder {users_folder}: {exc}"
     logs = app_directory / "_logs"
     try:
         logs.mkdir(parents=True, exist_ok=True)

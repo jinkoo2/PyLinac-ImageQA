@@ -1,4 +1,4 @@
-"""Edit institution, output folder, machines, and analysis parameters."""
+"""Edit institution, output folder, sites, machines, and analysis parameters."""
 
 from __future__ import annotations
 
@@ -169,7 +169,6 @@ class InstallWatchServiceDialog(QDialog):
         self.app_parameters = QLineEdit(plan.app_parameters)
         self.app_directory = QLineEdit(plan.app_directory)
         self.settings_file = QLineEdit(plan.settings_file)
-        self.users_folder = QLineEdit(plan.users_folder)
         self.use_account = QCheckBox("Log on as this account (needed for UNC share access)")
         self.use_account.setChecked(bool(plan.account))
         self.account = QLineEdit(plan.account)
@@ -192,7 +191,6 @@ class InstallWatchServiceDialog(QDialog):
         form.addRow("arguments", self.app_parameters)
         form.addRow("app_directory", self._path_row(self.app_directory, "dir"))
         form.addRow("settings_file", self._path_row(self.settings_file, "json"))
-        form.addRow("users_folder", self._path_row(self.users_folder, "dir"))
         form.addRow("", self.use_account)
         form.addRow("account", self.account)
         form.addRow("password", self.password)
@@ -205,8 +203,9 @@ class InstallWatchServiceDialog(QDialog):
         note = QLabel(
             "Installs the import watcher with NSSM (https://nssm.cc). "
             "From source the program is python.exe with -u -m pylinac_imageqa watch. "
-            "A packaged app uses --mode service. Settings and the users folder are "
-            "passed as environment variables. Use a Windows account that can read the "
+            "A packaged app uses --mode service. The selected settings file is "
+            "passed as an environment variable, and its Users folder is the one "
+            "the service uses. Use a Windows account that can read the "
             "import shares. Administrator rights are required."
         )
         note.setWordWrap(True)
@@ -264,7 +263,6 @@ class InstallWatchServiceDialog(QDialog):
             app_parameters=self.app_parameters.text().strip(),
             app_directory=self.app_directory.text().strip(),
             settings_file=self.settings_file.text().strip(),
-            users_folder=self.users_folder.text().strip(),
             account=self.account.text().strip() if self.use_account.isChecked() else "",
             password=self.password.text() if self.use_account.isChecked() else "",
             start_after=self.start_after.isChecked(),
@@ -433,6 +431,7 @@ class SettingsDialog(QDialog):
 
         self.tabs = QTabWidget()
         self.tabs.addTab(general, "General")
+        self.tabs.addTab(self._sites_page(), "Sites")
         self.tabs.addTab(self._service_page(), "Service")
         self.tabs.addTab(analysis, "Analysis")
         self.tabs.currentChanged.connect(self._on_tab)
@@ -481,6 +480,95 @@ class SettingsDialog(QDialog):
         watch.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable | Qt.ItemIsSelectable)
         watch.setCheckState(Qt.Checked if as_bool(machine.get("watch")) else Qt.Unchecked)
         self.table.setItem(row, _WATCH_COLUMN, watch)
+
+    def _sites_page(self) -> QWidget:
+        self.sites_table = QTableWidget(0, 2)
+        self.sites_table.setHorizontalHeaderLabels(["Site", "Logo file"])
+        self.sites_table.verticalHeader().setVisible(False)
+        self.sites_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.sites_table.setSelectionMode(QTableWidget.SingleSelection)
+        header = self.sites_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.Stretch)
+        for site in self._settings.get("Sites") or []:
+            if isinstance(site, dict):
+                self._add_site_row(site)
+        add_site = QPushButton("Add site")
+        remove_site = QPushButton("Remove site")
+        browse_logo = QPushButton("Browse logo")
+        add_site.clicked.connect(lambda: self._add_site_row({}))
+        remove_site.clicked.connect(self._remove_site_row)
+        browse_logo.clicked.connect(self._browse_site_logo)
+        set_button_icon(add_site, "add")
+        set_button_icon(remove_site, "remove")
+        set_button_icon(browse_logo, "folder")
+        buttons = QHBoxLayout()
+        buttons.addWidget(add_site)
+        buttons.addWidget(remove_site)
+        buttons.addWidget(browse_logo)
+        buttons.addStretch(1)
+        hint = QLabel(
+            "Each machine uses the logo for its site. Leave the logo blank, or point it at a "
+            "file that is not there, to use logo.jpg beside the program."
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #64748b;")
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.addWidget(hint)
+        layout.addWidget(self.sites_table, 1)
+        layout.addLayout(buttons)
+        return page
+
+    def _add_site_row(self, site: dict) -> None:
+        row = self.sites_table.rowCount()
+        self.sites_table.insertRow(row)
+        self.sites_table.setItem(row, 0, QTableWidgetItem(str(site.get("id") or "")))
+        self.sites_table.setItem(row, 1, QTableWidgetItem(str(site.get("logo_file") or "")))
+
+    def _remove_site_row(self) -> None:
+        row = self.sites_table.currentRow()
+        if row >= 0:
+            self.sites_table.removeRow(row)
+
+    def _browse_site_logo(self) -> None:
+        row = self.sites_table.currentRow()
+        if row < 0:
+            QMessageBox.information(self, "Sites", "Select a site first.")
+            return
+        current = self._site_cell(row, 1)
+        path, _selected = QFileDialog.getOpenFileName(
+            self,
+            "Site logo",
+            current,
+            "Images (*.jpg *.jpeg *.png *.gif *.bmp);;All files (*)",
+        )
+        if not path:
+            return
+        item = self.sites_table.item(row, 1)
+        if item is None:
+            item = QTableWidgetItem()
+            self.sites_table.setItem(row, 1, item)
+        item.setText(path)
+
+    def _site_cell(self, row: int, column: int) -> str:
+        item = self.sites_table.item(row, column)
+        return item.text().strip() if item is not None else ""
+
+    def _sites_from_table(self) -> list[dict] | None:
+        sites = []
+        seen: set[str] = set()
+        for row in range(self.sites_table.rowCount()):
+            site_id = self._site_cell(row, 0)
+            if not site_id:
+                continue
+            key = site_id.lower()
+            if key in seen:
+                QMessageBox.warning(self, "Settings", f"Site {site_id} is listed twice.")
+                return None
+            seen.add(key)
+            sites.append({"id": site_id, "logo_file": self._site_cell(row, 1)})
+        return sites
 
     def _service_page(self) -> QWidget:
         mail = self._settings.get("Email") if isinstance(self._settings.get("Email"), dict) else {}
@@ -641,9 +729,9 @@ class SettingsDialog(QDialog):
         return item.text().strip() if item is not None else ""
 
     def _on_tab(self, index: int) -> None:
-        if index == 1:
-            self._fill_auto_grid()
         if index == 2:
+            self._fill_auto_grid()
+        if index == 3:
             self._refresh_analysis_choices()
 
     def _machine_choices(self) -> list[tuple[str, str, str]]:
@@ -778,6 +866,9 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, "Settings", "Enter an output folder.")
             return False
         enabled = self._enabled_by_machine()
+        sites = self._sites_from_table()
+        if sites is None:
+            return False
         machines = []
         seen = set()
         for row in range(self.table.rowCount()):
@@ -849,6 +940,7 @@ class SettingsDialog(QDialog):
             "OutputFolder": self.output.text().strip(),
             "ConfigFolder": self.config_folder.text().strip(),
             "UsersFolder": self.users_folder.text().strip(),
+            "Sites": sites,
             "Machines": machines,
             "Phantoms": phantoms,
             "Email": {

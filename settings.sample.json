@@ -5,6 +5,10 @@
   "ConfigFolder": "",
   "UsersFolder": "",
   "DocuFormsUrl": "https://roweb3.uhmc.sbuh.stonybrook.edu:9001",
+  "Sites": [
+    {"id": "SBUH", "logo_file": ""},
+    {"id": "PFCC", "logo_file": ""}
+  ],
   "Machines": [
     {
       "id": "Truebeam",

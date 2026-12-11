@@ -118,6 +118,53 @@ def test_users_folder_is_kept():
     assert data["UsersFolder"] == r"W:\RadOnc\Planning\Physics QA\ImageQA\users"
 
 
+def test_sites_keep_id_and_logo_and_drop_duplicates():
+    data = normalize(
+        {
+            "Sites": [
+                {"id": " PFCC ", "logo_file": r"W:\logos\pfcc.jpg"},
+                {"id": "pfcc", "logo_file": r"W:\logos\other.jpg"},
+                {"id": "", "logo_file": r"W:\logos\blank.jpg"},
+                "SBUH",
+                {"id": "SBUH", "logo_file": ""},
+            ]
+        }
+    )
+    assert data["Sites"] == [
+        {"id": "PFCC", "logo_file": r"W:\logos\pfcc.jpg"},
+        {"id": "SBUH", "logo_file": ""},
+    ]
+
+
+def test_save_settings_writes_sites(tmp_path):
+    from pylinac_imageqa.settings import save_settings
+
+    path = tmp_path / "settings.json"
+    path.write_text("{}\n", encoding="utf-8")
+    save_settings(
+        {"OutputFolder": str(tmp_path), "Sites": [{"id": "PFCC", "logo_file": "logo.jpg"}]},
+        path,
+    )
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["Sites"] == [{"id": "PFCC", "logo_file": "logo.jpg"}]
+
+
+def test_site_logo_file_uses_an_existing_file(tmp_path):
+    from pylinac_imageqa.settings import site_logo_file
+
+    logo = tmp_path / "pfcc.jpg"
+    logo.write_bytes(b"jpg")
+    settings = {
+        "Sites": [
+            {"id": "PFCC", "logo_file": str(logo)},
+            {"id": "SBUH", "logo_file": str(tmp_path / "missing.jpg")},
+        ]
+    }
+    assert site_logo_file(settings, "pfcc") == str(logo)
+    assert site_logo_file(settings, "SBUH") == ""
+    assert site_logo_file(settings, "Other") == ""
+
+
 def test_packaged_app_creates_users_beside_the_exe(tmp_path, monkeypatch):
     exe = tmp_path / "PylinacImageQA.exe"
     exe.write_bytes(b"")

@@ -25,16 +25,28 @@ def _project_root() -> Path:
 
 
 def resolve_logo(logo) -> str | None:
-    """Return a logo file that exists. A bare name is looked up in this project."""
+    """Return a logo file that exists.
+
+    A full path is used when that file exists. A bare name is looked up beside
+    the program, then in this project.
+    """
     text = str(logo or "").strip()
     if not text:
         return None
     path = Path(text)
     if path.is_file():
         return str(path)
-    rooted = _project_root() / text
-    if rooted.is_file():
-        return str(rooted)
+    from ..settings import app_directory, project_root
+
+    seen: set[Path] = set()
+    for root in (app_directory(), project_root(), _project_root()):
+        folder = root.resolve()
+        if folder in seen:
+            continue
+        seen.add(folder)
+        candidate = folder / text
+        if candidate.is_file():
+            return str(candidate)
     return None
 
 

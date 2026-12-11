@@ -250,6 +250,38 @@ def _string_list(value) -> list[str]:
     return [str(item).strip() for item in value if str(item).strip()]
 
 
+def _sites(raw: dict) -> list[dict]:
+    sites = []
+    seen: set[str] = set()
+    for item in raw.get("Sites") or []:
+        if not isinstance(item, dict):
+            continue
+        site_id = str(item.get("id") or "").strip()
+        key = site_id.lower()
+        if not site_id or key in seen:
+            continue
+        seen.add(key)
+        sites.append({"id": site_id, "logo_file": str(item.get("logo_file") or "").strip()})
+    return sites
+
+
+def site_logo_file(settings: dict | None, site: str) -> str:
+    """Logo path for this site when that file exists. Blank when the site has none."""
+    key = str(site or "").strip().lower()
+    if not key:
+        return ""
+    for item in (settings or {}).get("Sites") or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("id") or "").strip().lower() != key:
+            continue
+        path = str(item.get("logo_file") or "").strip()
+        if path and Path(path).is_file():
+            return path
+        return ""
+    return ""
+
+
 def normalize(data: dict | None) -> dict:
     raw = dict(data or {})
     phantoms = []
@@ -300,6 +332,7 @@ def normalize(data: dict | None) -> dict:
     raw.pop("ImageLabeler3D", None)
     raw.pop("ImageLabeler2D", None)
     raw.pop("PylinacGuiDir", None)
+    raw["Sites"] = _sites(raw)
     raw["Machines"] = machines
     raw["Phantoms"] = phantoms
     raw["Email"] = _email_settings(raw)
@@ -352,6 +385,7 @@ def save_settings(data: dict, path: Path | None = None) -> None:
     existing["OutputFolder"] = cleaned["OutputFolder"]
     existing["ConfigFolder"] = cleaned["ConfigFolder"]
     existing["UsersFolder"] = cleaned["UsersFolder"]
+    existing["Sites"] = cleaned["Sites"]
     if "DocuFormsUrl" in (data or {}):
         existing["DocuFormsUrl"] = cleaned["DocuFormsUrl"]
     elif not str(existing.get("DocuFormsUrl") or "").strip():
