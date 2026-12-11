@@ -78,6 +78,7 @@
     "enable_ssl": false
   },
   "Watcher": {
-    "poll_sec": 15
+    "poll_sec": 15,
+    "import_keep_months": 6
   }
 }

@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import time
 from pathlib import Path
 
 from pylinac_imageqa.phantom_memory import remember_in_file, selection_file
@@ -284,6 +285,84 @@ def test_a_case_folder_dropped_again_is_processed(tmp_path: Path):
     assert scan_once(settings, state, process) == []
     assert scan_once(settings, state, process) == [case]
     assert seen == ["again"]
+
+
+def test_old_import_case_folders_are_removed(tmp_path: Path):
+    settings = _settings(tmp_path)
+    settings["Machines"][0]["import_folder_regex"] = r"^\d{8}_\d{6}$|^\d{2}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$"
+    settings["Watcher"]["import_keep_months"] = 6
+    root = tmp_path / "Truebeam"
+    old = root / "20200101_120000"
+    dashed = root / "20-01-01_12-00-00"
+    recent = root / "20261210_121900"
+    archived = root / "_archived" / "20200101_120000"
+    for path in (old, dashed, recent, archived):
+        path.mkdir(parents=True)
+        (path / "a.dcm").write_bytes(b"x")
+
+    scan_once(settings, {}, lambda *_args: None)
+
+    assert not old.exists()
+    assert not dashed.exists()
+    assert recent.is_dir()
+    assert (archived / "a.dcm").is_file()
+
+
+def test_an_old_case_stays_until_the_file_count_settles(tmp_path: Path):
+    root = tmp_path / "Truebeam"
+    recent = root / "20261210_121900"
+    recent.mkdir(parents=True)
+    (recent / "a.dcm").write_bytes(b"x")
+    settings = _settings(tmp_path)
+    settings["Machines"][0]["import_folder_regex"] = r"^\d{8}_\d{6}$"
+    settings["Watcher"]["import_keep_months"] = 6
+    state: dict = {}
+    seen: list[str] = []
+    scan_once(settings, state, lambda child, _settings_arg: seen.append(child.name))
+
+    old = root / "20200101_120000"
+    old.mkdir()
+    (old / "a.dcm").write_bytes(b"x")
+    assert scan_once(settings, state, lambda *_args: None) == []
+    assert old.is_dir()
+
+    assert scan_once(settings, state, lambda child, _settings_arg: seen.append(child.name)) == [old]
+    assert seen == ["20200101_120000"]
+    assert not old.exists()
+
+
+def test_import_keep_months_zero_keeps_old_cases(tmp_path: Path):
+    settings = _settings(tmp_path)
+    settings["Machines"][0]["import_folder_regex"] = r"^\d{8}_\d{6}$"
+    settings["Watcher"]["import_keep_months"] = 0
+    old = tmp_path / "Truebeam" / "20200101_120000"
+    old.mkdir(parents=True)
+    (old / "a.dcm").write_bytes(b"x")
+
+    scan_once(settings, {}, lambda *_args: None)
+
+    assert old.is_dir()
+
+
+def test_a_folder_without_a_date_uses_its_modified_time(tmp_path: Path):
+    settings = _settings(tmp_path)
+    settings["Watcher"]["import_keep_months"] = 6
+    root = tmp_path / "Truebeam"
+    loose = root / "loose"
+    fresh = root / "fresh"
+    archived = root / "_archived" / "old"
+    for path in (loose, fresh, archived):
+        path.mkdir(parents=True)
+        (path / "a.dcm").write_bytes(b"x")
+    old_time = time.time() - 400 * 86400
+    os.utime(loose, (old_time, old_time))
+    os.utime(archived.parent, (old_time, old_time))
+
+    scan_once(settings, {}, lambda *_args: None)
+
+    assert not loose.exists()
+    assert fresh.is_dir()
+    assert (archived / "a.dcm").is_file()
 
 
 def test_rotated_service_logs_older_than_a_year_are_removed(tmp_path: Path):

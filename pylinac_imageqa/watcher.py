@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import calendar
 import json
 import logging
 import os
+import re
+import shutil
 import time
+from datetime import datetime
 from pathlib import Path
 
 from .cases import ImageCase, case_output_dir, files_indicate_analyzed, store_imported_case
+from .folders import ARCHIVE_DIR, _is_reparse_point
 from .dicom_scan import is_image_series, load_plan_index, parse_dicom_directory
 from .match import MatchError, resolve_case
 from .phantom_memory import PhantomMemory, read_selection_file, selection_file
@@ -155,6 +160,96 @@ def prune_service_logs(directory: Path, keep_days: int, now: float | None = None
             logger.warning("could not remove old service log %s", path, exc_info=True)
             continue
         removed.append(path)
+    return removed
+
+
+def import_keep_months(settings: dict) -> int:
+    """How long a case folder stays in the import folder. 0 keeps every folder."""
+    watcher = settings.get("Watcher") if isinstance(settings.get("Watcher"), dict) else {}
+    try:
+        value = int(watcher.get("import_keep_months") if watcher.get("import_keep_months") is not None else 6)
+    except (TypeError, ValueError):
+        value = 6
+    return value if value >= 0 else 6
+
+
+_STAMP_NAME = re.compile(r"^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})$")
+_DASH_NAME = re.compile(r"^(\d{2})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})$")
+
+
+def _parse_case_name(name: str) -> datetime | None:
+    """Case time from YYYYMMDD_hhmmss or yy-MM-dd_hh-mm-ss. A two-digit year is 20xx."""
+    match = _STAMP_NAME.fullmatch(name)
+    if match:
+        parts = [int(item) for item in match.groups()]
+    else:
+        match = _DASH_NAME.fullmatch(name)
+        if not match:
+            return None
+        year, month, day, hour, minute, second = (int(item) for item in match.groups())
+        parts = [2000 + year, month, day, hour, minute, second]
+    try:
+        return datetime(*parts)
+    except ValueError:
+        return None
+
+
+def case_folder_time(path: Path) -> datetime | None:
+    """When the case was acquired, from its folder name, or the folder's modified time."""
+    parsed = _parse_case_name(path.name)
+    if parsed is not None:
+        return parsed
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime)
+    except OSError:
+        return None
+
+
+def _months_before(moment: datetime, months: int) -> datetime:
+    month = moment.month - months
+    year = moment.year
+    while month <= 0:
+        month += 12
+        year -= 1
+    day = min(moment.day, calendar.monthrange(year, month)[1])
+    return moment.replace(year=year, month=month, day=day)
+
+
+def remove_old_import_cases(
+    root: Path,
+    pattern: str | list[str],
+    keep_months: int,
+    *,
+    skip: set[str] | None = None,
+    now: datetime | None = None,
+) -> list[Path]:
+    """Delete immediate case folders older than ``keep_months``.
+
+    ``keep_months`` of 0 keeps every folder. The case time is the folder name
+    when it is YYYYMMDD_hhmmss or yy-MM-dd_hh-mm-ss, and the folder's modified
+    time otherwise. ``_archived`` is never removed. Names in ``skip`` stay, so
+    a folder whose file count has not settled is left alone.
+    """
+    if keep_months <= 0 or not root.is_dir():
+        return []
+    cutoff = _months_before(now or datetime.now(), keep_months)
+    skipped = skip or set()
+    removed: list[Path] = []
+    for child in matching_children(root, pattern):
+        if child.name == ARCHIVE_DIR or child.name in skipped:
+            continue
+        if _is_reparse_point(child):
+            logger.warning("skipped a link while removing old cases: %s", child)
+            continue
+        when = case_folder_time(child)
+        if when is None or when >= cutoff:
+            continue
+        try:
+            shutil.rmtree(child)
+        except OSError:
+            logger.warning("could not remove old case folder %s", child, exc_info=True)
+            continue
+        removed.append(child)
     return removed
 
 
@@ -447,37 +542,62 @@ def scan_once(settings: dict, state: dict, process=None) -> list[Path]:
                 current_present.append(token)
             seeded.add(key)
             logger.info("seeded %s existing folder(s) in %s", len(children), root)
-            continue
-        for child in children:
-            token = _folder_key(root, child.name)
-            current_present.append(token)
-            returned = had_present and token in done and token not in last_present
-            if token in done and not returned:
-                continue
-            if returned:
-                done.discard(token)
-            count = _file_count(child)
-            previous = pending.get(token)
-            if previous is None:
-                again = " again" if returned else ""
-                logger.info(
-                    "found %s%s (%s files); waiting until the file count settles",
-                    child.name,
-                    again,
-                    count,
-                )
-            elif previous != count:
-                logger.info("%s now has %s files; waiting until the file count settles", child.name, count)
-            if previous == count and count > 0:
-                try:
-                    runner(child, settings)
-                except Exception:
-                    logger.exception("failed processing %s", child)
-                done.add(token)
-                pending.pop(token, None)
-                handled.append(child)
-                continue
-            pending[token] = count
+        else:
+            for child in children:
+                token = _folder_key(root, child.name)
+                current_present.append(token)
+                returned = had_present and token in done and token not in last_present
+                if token in done and not returned:
+                    continue
+                if returned:
+                    done.discard(token)
+                count = _file_count(child)
+                previous = pending.get(token)
+                if previous is None:
+                    again = " again" if returned else ""
+                    logger.info(
+                        "found %s%s (%s files); waiting until the file count settles",
+                        child.name,
+                        again,
+                        count,
+                    )
+                elif previous != count:
+                    logger.info("%s now has %s files; waiting until the file count settles", child.name, count)
+                if previous == count and count > 0:
+                    try:
+                        runner(child, settings)
+                    except Exception:
+                        logger.exception("failed processing %s", child)
+                    done.add(token)
+                    pending.pop(token, None)
+                    handled.append(child)
+                    continue
+                pending[token] = count
+        pending_names = {
+            token[len(prefix):]
+            for token in pending
+            if token.startswith(prefix)
+        }
+        removed = remove_old_import_cases(
+            root,
+            pattern,
+            import_keep_months(settings),
+            skip=pending_names,
+        )
+        removed_tokens = set()
+        for path in removed:
+            token = _folder_key(root, path.name)
+            removed_tokens.add(token)
+            done.discard(token)
+            pending.pop(token, None)
+            logger.info(
+                "removed %s from %s; older than %s months",
+                path.name,
+                root,
+                import_keep_months(settings),
+            )
+        if removed_tokens:
+            current_present = [token for token in current_present if token not in removed_tokens]
     state["seeded"] = sorted(seeded)
     state["done"] = sorted(done)
     state["pending"] = pending

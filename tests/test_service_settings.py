@@ -13,6 +13,7 @@ def test_watch_and_auto_process_default_off():
     assert "auto_process" not in data["Phantoms"][0]
     assert data["Email"]["port"] == 25
     assert data["Watcher"]["poll_sec"] == 15
+    assert data["Watcher"]["import_keep_months"] == 6
 
 
 def test_auto_process_is_kept_per_machine():
@@ -36,3 +37,8 @@ def test_auto_process_is_kept_per_machine():
     assert by_id["Edge"]["auto_process"] == ["CatPhan"]
     assert data["Email"]["host"] == "smtp.local"
     assert data["Watcher"]["poll_sec"] == 30
+    assert data["Watcher"]["import_keep_months"] == 6
+    kept = normalize({"Watcher": {"import_keep_months": 0}})
+    assert kept["Watcher"]["import_keep_months"] == 0
+    reset = normalize({"Watcher": {"import_keep_months": -3}})
+    assert reset["Watcher"]["import_keep_months"] == 6

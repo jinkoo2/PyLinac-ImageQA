@@ -18,6 +18,7 @@ DEFAULT_IMPORT_PATTERNS = [DEFAULT_IMPORT_REGEX, STAMP_IMPORT_REGEX]
 DEFAULT_DOCUFORMS_URL = "https://roweb3.uhmc.sbuh.stonybrook.edu:9001"
 DEFAULT_IMAGE_LABELER_3D = r"D:\MachineQA\tools\ImageLabeler3D-windows-x64\ImageLabeler3D.exe"
 DEFAULT_IMAGE_LABELER_2D = r"D:\MachineQA\tools\ImageLabeler2D-windows-x64\ImageLabeler2D.exe"
+DEFAULT_IMPORT_KEEP_MONTHS = 6
 
 DEFAULT_PHANTOMS = [
     {"id": "CatPhan", "name": "CatPhan", "dim": 3},
@@ -148,7 +149,21 @@ def _watcher_settings(raw: dict) -> dict:
         keep_days = 365
     if keep_days < 0:
         keep_days = 365
-    return {"poll_sec": poll if poll > 0 else 15.0, "log_keep_days": keep_days}
+    try:
+        keep_months = int(
+            block.get("import_keep_months")
+            if block.get("import_keep_months") is not None
+            else DEFAULT_IMPORT_KEEP_MONTHS
+        )
+    except (TypeError, ValueError):
+        keep_months = DEFAULT_IMPORT_KEEP_MONTHS
+    if keep_months < 0:
+        keep_months = DEFAULT_IMPORT_KEEP_MONTHS
+    return {
+        "poll_sec": poll if poll > 0 else 15.0,
+        "log_keep_days": keep_days,
+        "import_keep_months": keep_months,
+    }
 
 
 def _auto_process_list(value, phantom_ids: list[str]) -> list[str]:

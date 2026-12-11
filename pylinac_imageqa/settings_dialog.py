@@ -493,6 +493,15 @@ class SettingsDialog(QDialog):
             poll = 15
         self.poll_sec.setValue(max(5, poll))
         self.poll_sec.setSuffix(" s")
+        self.import_keep_months = QSpinBox()
+        self.import_keep_months.setRange(0, 120)
+        try:
+            keep_months = int(watcher.get("import_keep_months") if watcher.get("import_keep_months") is not None else 6)
+        except (TypeError, ValueError):
+            keep_months = 6
+        self.import_keep_months.setValue(max(0, keep_months))
+        self.import_keep_months.setSuffix(" months")
+        self.import_keep_months.setSpecialValueText("keep all")
         self.email_from = QLineEdit(str(mail.get("from_user") or ""))
         self.email_from.setPlaceholderText("radonc.physics")
         self.email_domain = QLineEdit(str(mail.get("domain") or ""))
@@ -516,6 +525,7 @@ class SettingsDialog(QDialog):
 
         form = QFormLayout()
         form.addRow("Poll interval", self.poll_sec)
+        form.addRow("Remove import cases older than", self.import_keep_months)
         form.addRow("Email from", self.email_from)
         form.addRow("Email domain", self.email_domain)
         form.addRow("SMTP host", self.email_host)
@@ -530,7 +540,12 @@ class SettingsDialog(QDialog):
             "analyzed is run again, and its previous DocuForms submission is replaced. An image with no saved "
             "phantom, a missing phantom config, and any other processing error are emailed to "
             "users who added the machine under User Settings → My Machines. "
-            "Finished reports go to those same users. Rotated service logs in _logs "
+            "Finished reports go to those same users. Case folders in a watched import "
+            "folder are deleted once they are older than the age below. The age is the "
+            "folder name when it is YYYYMMDD_hhmmss or yy-MM-dd_hh-mm-ss, and the folder's "
+            "modified time otherwise. 0 keeps every case folder. _archived is left in place. "
+            "A folder that is still receiving files is kept until the file count settles. "
+            "Rotated service logs in _logs "
             "older than a year are deleted when the watcher starts. Watcher.log_keep_days "
             "changes that age, and 0 keeps them."
         )
@@ -843,7 +858,15 @@ class SettingsDialog(QDialog):
                 "port": self.email_port.value(),
                 "enable_ssl": self.email_ssl.isChecked(),
             },
-            "Watcher": {"poll_sec": self.poll_sec.value()},
+            "Watcher": {
+                "poll_sec": self.poll_sec.value(),
+                "log_keep_days": (
+                    self._settings.get("Watcher") or {}
+                ).get("log_keep_days", 365)
+                if isinstance(self._settings.get("Watcher"), dict)
+                else 365,
+                "import_keep_months": self.import_keep_months.value(),
+            },
         }
         return True
 
